@@ -69,6 +69,13 @@ struct ContextAccumulator {
         pendingSwitch = t
     }
 
+    /// A switch made by a program is not counted. The time in the app before it did not end
+    /// by choice, so it is no dwell time either, and there is nothing to resume.
+    mutating func programSwitch() {
+        lastSwitch = nil
+        pendingSwitch = nil
+    }
+
     /// A key (not a modifier), click or scroll: closes a pending app switch.
     /// Inputs are drained in time order; switches arrive as they happen, so inputs
     /// from before the switch are ignored by the time check.

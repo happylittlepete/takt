@@ -22,6 +22,8 @@ final class CameraScheduler {
     /// Extra conditions owned by the controller (not paused, not locked, permission OK).
     var conditionsAllowSampling: () -> Bool = { false }
     var externalDisplay: () -> Bool = { false }
+    /// Input from a person, not from a program, in the last so many seconds.
+    var personActive: (TimeInterval) -> Bool = { _ in false }
     var onSample: ((CameraSample) -> Void)?
     /// Something the app shows has changed.
     var onChange: (() -> Void)?
@@ -80,9 +82,7 @@ final class CameraScheduler {
         if PowerState.lowPowerMode { return .lowPower }
         if ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue { return .hot }
         if (PowerState.batteryFraction() ?? 1) < Self.minimumBattery { return .lowBattery }
-        let anyInput = CGEventType(rawValue: ~0)!
-        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput)
-        if idle >= Self.maxIdleBeforeSampling { return .idle }
+        if !personActive(Self.maxIdleBeforeSampling) { return .idle }
         return nil
     }
 

@@ -19,7 +19,7 @@ enum Config {
 
     /// Raised whenever app and agent have to match. After an update the old agent keeps
     /// running; the app sees the lower number and restarts it.
-    static let agentProtocolVersion = 3
+    static let agentProtocolVersion = 4
 
     /// Length of one analysis window.
     static let windowLength: TimeInterval = 15 * 60

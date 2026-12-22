@@ -112,12 +112,19 @@ final class EventTap: @unchecked Sendable {
 
         guard context.capturing.load(ordering: .relaxed) else { return }
 
+        // Counted before the origin check: the secure-input watchdog compares this with what
+        // the system saw, and the system sees input from programs too.
+        if type == .keyDown { context.keyDownsSeen.add(1, ordering: .relaxed) }
+
+        // An agent that types or moves the pointer has a rhythm, but not yours.
+        guard InputOrigin.isPerson(event) else { return }
+        context.lastPersonInputNanos.store(MonotonicClock.nanos(), ordering: .relaxed)
+
         let timestamp = event.timestamp
         let app = AppCategory(rawValue: context.appCategory.load(ordering: .relaxed)) ?? .other
 
         switch type {
         case .keyDown:
-            context.keyDownsSeen.add(1, ordering: .relaxed)
             guard context.keyboardEnabled.load(ordering: .relaxed) else { return }
             // Key code is read, reduced and used as an array index here; it is not stored anywhere else.
             let code = event.getIntegerValueField(.keyboardEventKeycode)

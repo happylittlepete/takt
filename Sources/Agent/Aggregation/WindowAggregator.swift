@@ -117,10 +117,14 @@ final class WindowAggregator: @unchecked Sendable {
         }
     }
 
-    /// Program switch (frontmost app changed). Only counted, never named.
+    /// Program switch (frontmost app changed). Only counted, never named. Without a recent
+    /// input from a person, a program brought the other one to the front.
     func noteAppSwitch() {
         let t = Double(MonotonicClock.nanos()) / 1e9
-        queue.async { [self] in workContext.appSwitch(at: t) }
+        let byPerson = context.personActive(within: ContextAccumulator.activeGap)
+        queue.async { [self] in
+            if byPerson { workContext.appSwitch(at: t) } else { workContext.programSwitch() }
+        }
     }
 
     func setCallActive(_ active: Bool) {

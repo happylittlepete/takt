@@ -60,6 +60,8 @@ Out of scope: an attacker with administrator rights on the Mac. No app protects 
 - Undo (Command-Z) has its own category. Its key moves between layouts, so the agent looks up that one position and passes it to the callback for comparison.
 - Of all repeating keys, only a held delete key counts: it is a long correction. Option-delete counts as a word.
 - Scrolling that coasts on after a flick on the trackpad is dropped. That is the hardware, not you.
+- Input sent by a program is dropped: an AI agent that controls the desktop, a mouse jiggler, a text expander. macOS stamps such events with the sender's process ID, and hardware events with 0. Only "0 or not" is read; the ID is not stored.
+- An app switch counts only if you used the keyboard or pointer in the 10 s before it. Otherwise a program made the switch.
 - Paused, locked or asleep, the agent has no timer running at all.
 - Finished windows are sealed and wait in the outbox, are handed over in pages of 96, and are deleted only after the app has stored them. A failed write is repeated, an unreadable file is set aside.
 - If macOS disables the tap, the agent turns it back on and records a gap. Gaps never count as inactivity.
@@ -82,7 +84,8 @@ Out of scope: an attacker with administrator rights on the Mac. No app protects 
 6. Dark frames and frames with a second person of similar size are not judged. If the eyes cannot be read, the head angle alone is used, and those windows are compared only with each other.
 7. If three samples in a row, over at least 10 minutes, bring no full measurement (eyes not readable, no face, too dark, no pictures, no answer from the camera service), the agent reports it. Takt shows the cause with a button, and sends one notification per cause and day. Somebody next to you does not count: that sample is thrown away on purpose.
 8. One calibration is kept for the built-in display and one with an external display. With an external display that was never calibrated, the camera pauses and Takt says so.
-9. Takt compares how well Drift follows your check-ins with and without the camera, and says so if it does not help.
+9. No sample starts if you have not used the keyboard or pointer for a minute. Input from a program does not count as you being there.
+10. Takt compares how well Drift follows your check-ins with and without the camera, and says so if it does not help.
 
 ## Starters
 

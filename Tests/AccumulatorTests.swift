@@ -169,6 +169,17 @@ struct Phase1AccumulatorTests {
         #expect(tail > 1.5)
     }
 
+    @Test func switchByAProgramLeavesNoTrace() throws {
+        var acc = ContextAccumulator()
+        acc.appSwitch(at: 0)
+        acc.appSwitch(at: 100)
+        acc.programSwitch()
+        acc.appSwitch(at: 500)                       // the 400 s are not a dwell time
+        let w = try #require(acc.makeWindow(start: Date(), duration: 900, now: 500, duringCall: false))
+        #expect(w.appSwitches == 3)
+        #expect(w.dwellMedianSec == 100)
+    }
+
     @Test func resumeLatencyNeedsFiveSwitches() throws {
         var acc = ContextAccumulator()
         for i in 0..<4 {

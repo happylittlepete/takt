@@ -96,6 +96,7 @@ final class AgentController {
             guard let self else { return false }
             return self.isCapturing
         }
+        camera.personActive = { [context] seconds in context.personActive(within: seconds) }
         camera.externalDisplay = { [weak self] in self?.deviceMonitor.externalDisplay ?? false }
         camera.onSample = { [weak self] sample in self?.aggregator.add(sample) }
         camera.onChange = { [weak self] in self?.publish() }

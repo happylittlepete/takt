@@ -160,6 +160,12 @@ A click shows what each sensor is doing, with a tile to switch it on or off, and
   <img src="docs/img/menu-light.png" alt="The menu: recording since 17:51, tiles for keyboard, touchpad, app switches and camera, today's curve and quick logging" width="340">
 </picture>
 
+### 🤖 AI agents and other programs
+
+If an AI agent moves your pointer or types for you, Takt ignores it: that is its rhythm, not yours. The same goes for mouse jigglers and text expanders. A Mac that is awake with nobody using it counts as a break.
+
+Some mouse tools for smooth scrolling or extra buttons also send input as a program. Takt cannot see what you do through them.
+
 ### 📷 The camera, if you want it
 
 Off by default. Switched on, it takes short samples and measures how often and how long you look away, with head **and** eyes. Calibrate it once with five dots (15 s), and it also works with an external display. It never works out *where* on the screen you look.

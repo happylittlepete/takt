@@ -96,6 +96,22 @@ struct WindowAggregatorTests {
         #expect(collected.batches.flatMap(\.gaps).isEmpty)
     }
 
+    @Test func appSwitchesCountOnlyAfterInputFromAPerson() throws {
+        let context = InputContext()
+        let aggregator = WindowAggregator(
+            buffer: EventRingBuffer(exponent: 10), context: context,
+            callbacks: .init(batchReady: { _ in }, secureInputChanged: { _ in }))
+        aggregator.setActive(true)
+        aggregator.noteAppSwitch()                   // nobody has touched anything yet
+        #expect(try #require(aggregator.snapshot().live).appSwitches == 0)
+        context.lastPersonInputNanos.store(MonotonicClock.nanos(), ordering: .relaxed)
+        aggregator.noteAppSwitch()
+        #expect(try #require(aggregator.snapshot().live).appSwitches == 1)
+        context.lastPersonInputNanos.store(MonotonicClock.nanos() - 11_000_000_000, ordering: .relaxed)
+        aggregator.noteAppSwitch()
+        #expect(try #require(aggregator.snapshot().live).appSwitches == 1)
+    }
+
     @Test func subSecondGapIsDropped() {
         let (aggregator, _, collected) = make()
         let start = Date()
