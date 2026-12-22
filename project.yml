@@ -1,0 +1,126 @@
+name: Takt
+options:
+  bundleIdPrefix: io.github.happylittlepete
+  deploymentTarget:
+    macOS: "15.0"
+  createIntermediateGroups: true
+
+# Signing team lives in Config/Local.xcconfig (gitignored). Copy
+# Config/Local.xcconfig.example and put your Team ID there. The team ID is also
+# used for the app group, the Mach service name and the XPC code-signing checks.
+configFiles:
+  Debug: Config/Base.xcconfig
+  Release: Config/Base.xcconfig
+
+settings:
+  base:
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MACOSX_DEPLOYMENT_TARGET: "15.0"
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_HARDENED_RUNTIME: YES
+    DEAD_CODE_STRIPPING: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+
+targets:
+  # Main app: analysis + UI. Sandbox, NO network, NO TCC rights.
+  Takt:
+    type: application
+    platform: macOS
+    sources:
+      - Sources/App
+      - Sources/Shared
+      - Resources/App
+    scheme:
+      testTargets: [TaktTests]
+    settings:
+      base:
+        PRODUCT_NAME: Takt
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.happylittlepete.takt
+        INFOPLIST_FILE: Support/App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Support/App/Takt.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    dependencies:
+      - target: TaktAgent
+        embed: true
+        codeSign: false
+        copy:
+          destination: wrapper
+          subpath: Contents/Library/LoginItems
+    postBuildScripts:
+      - name: Install launchd plist for SMAppService.agent
+        inputFiles:
+          - $(SRCROOT)/Support/LaunchAgents/io.github.happylittlepete.takt.agent.plist
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Library/LaunchAgents/io.github.happylittlepete.takt.agent.plist
+        script: |
+          set -euo pipefail
+          DEST="${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Library/LaunchAgents"
+          mkdir -p "$DEST"
+          sed "s/__TEAM_ID__/${DEVELOPMENT_TEAM:-}/g" \
+            "${SRCROOT}/Support/LaunchAgents/io.github.happylittlepete.takt.agent.plist" \
+            > "$DEST/io.github.happylittlepete.takt.agent.plist"
+
+  # Sensor agent: the ONLY process with Input Monitoring + Camera rights.
+  TaktAgent:
+    type: application
+    platform: macOS
+    sources:
+      - Sources/Agent
+      - Sources/Shared
+      - Resources/Agent
+    settings:
+      base:
+        PRODUCT_NAME: TaktAgent
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.happylittlepete.takt.agent
+        INFOPLIST_FILE: Support/Agent/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Support/Agent/TaktAgent.entitlements
+        SKIP_INSTALL: YES
+    dependencies:
+      - target: TaktVision
+        embed: true
+        copy:
+          destination: wrapper
+          subpath: Contents/XPCServices
+
+  # Vision XPC service: camera frames -> geometry metrics. No file access.
+  TaktVision:
+    type: xpc-service
+    platform: macOS
+    sources:
+      - Sources/VisionService
+      - Sources/Shared
+      - Resources/VisionService
+    settings:
+      base:
+        PRODUCT_NAME: TaktVision
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.happylittlepete.takt.agent.vision
+        INFOPLIST_FILE: Support/VisionService/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Support/VisionService/TaktVision.entitlements
+        SKIP_INSTALL: YES
+
+  TaktTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - Tests
+      - Sources/Shared
+      - Sources/Agent/AgentLog.swift
+      - Sources/Agent/Capture/RawInputEvent.swift
+      - Sources/Agent/Capture/EventRingBuffer.swift
+      - Sources/Agent/Capture/InputContext.swift
+      - Sources/Agent/Aggregation
+      - Sources/Agent/Storage/Outbox.swift
+      - Sources/Agent/Storage/RunMarker.swift
+      - Sources/App/Services/Inbox.swift
+      - Sources/App/Services/HealthCheck.swift
+      - Sources/VisionService/FrameStats.swift
+      - Sources/App/Analysis
+      - Sources/App/Storage/Database.swift
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.happylittlepete.takt.tests

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>io.github.happylittlepete.takt.agent</string>
+	<key>BundleProgram</key>
+	<string>Contents/Library/LoginItems/TaktAgent.app/Contents/MacOS/TaktAgent</string>
+	<key>AssociatedBundleIdentifiers</key>
+	<array>
+		<string>io.github.happylittlepete.takt</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>__TEAM_ID__.io.github.happylittlepete.takt.agent</key>
+		<true/>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<!-- Restart after a crash, not after a clean exit. -->
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+</dict>
+</plist>

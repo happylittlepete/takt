@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Takt: four ticks on the beat, a fifth arriving late. The dashed ghost marks
+       where it was expected; the distance between ghost and tick is Drift. -->
+  <defs>
+    <linearGradient id="ink" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1C2430"/>
+      <stop offset="1" stop-color="#10141A"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#ink)"/>
+  <g fill="#F5F1E8">
+    <rect x="207" y="342" width="44" height="340" rx="22"/>
+    <rect x="327" y="342" width="44" height="340" rx="22"/>
+    <rect x="447" y="342" width="44" height="340" rx="22"/>
+    <rect x="567" y="342" width="44" height="340" rx="22"/>
+  </g>
+  <rect x="687" y="342" width="44" height="340" rx="22" fill="none"
+        stroke="#F5F1E8" stroke-opacity="0.30" stroke-width="6" stroke-dasharray="14 12"/>
+  <rect x="773" y="342" width="44" height="340" rx="22" fill="#E9A23B"/>
+</svg>

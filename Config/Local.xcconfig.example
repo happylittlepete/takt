@@ -1,0 +1,5 @@
+// Copy to Config/Local.xcconfig and set your Apple Developer Team ID.
+// The Team ID is also used for the app group, the Mach service name and the
+// XPC code-signing requirements, so all three targets must share it.
+
+DEVELOPMENT_TEAM = YOUR_TEAM_ID

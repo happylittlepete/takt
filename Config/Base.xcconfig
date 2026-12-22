@@ -1,0 +1,7 @@
+// Shared build settings for all Takt targets.
+// Your signing team goes into Config/Local.xcconfig (gitignored), which is
+// included below when it exists. Start from Config/Local.xcconfig.example.
+
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"

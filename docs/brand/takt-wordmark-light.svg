@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 272 140" fill="none"
+     stroke="#F5F1E8" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">
+  <!-- takt: the final t is amber and sits a little late. -->
+  <path d="M30 28V120M14 60H50"/>
+  <circle cx="104" cy="90" r="30"/><path d="M134 60V120"/>
+  <path d="M162 20V120M162 94L198 60M177 80L200 120"/>
+  <path d="M240 28V120M224 60H256" stroke="#E9A23B"/>
+</svg>

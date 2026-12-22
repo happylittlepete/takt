@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640">
+  <!-- GitHub social preview: Ink ground, mark, wordmark, primary tagline. -->
+  <rect width="1280" height="640" fill="#12161C"/>
+  <g transform="translate(278 150) scale(0.25)">
+    <g fill="#F5F1E8">
+      <rect x="207" y="342" width="44" height="340" rx="22"/>
+      <rect x="327" y="342" width="44" height="340" rx="22"/>
+      <rect x="447" y="342" width="44" height="340" rx="22"/>
+      <rect x="567" y="342" width="44" height="340" rx="22"/>
+    </g>
+    <rect x="687" y="342" width="44" height="340" rx="22" fill="none"
+          stroke="#F5F1E8" stroke-opacity="0.30" stroke-width="6" stroke-dasharray="14 12"/>
+    <rect x="773" y="342" width="44" height="340" rx="22" fill="#E9A23B"/>
+  </g>
+  <g transform="translate(528 160) scale(1.6)" fill="none" stroke="#F5F1E8" stroke-width="14"
+     stroke-linecap="round" stroke-linejoin="round">
+    <path d="M30 28V120M14 60H50"/>
+    <circle cx="104" cy="90" r="30"/><path d="M134 60V120"/>
+    <path d="M162 20V120M162 94L198 60M177 80L200 120"/>
+    <path d="M240 28V120M224 60H256" stroke="#E9A23B"/>
+  </g>
+  <text x="640" y="460" text-anchor="middle" fill="#F5F1E8" fill-opacity="0.85"
+        font-family="-apple-system, 'SF Pro Display', 'Helvetica Neue', Arial, sans-serif"
+        font-size="44" font-weight="500">Reads your rhythm, not your words.</text>
+</svg>
