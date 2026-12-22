@@ -28,9 +28,9 @@ struct ContextAccumulator {
     private(set) var activeSeconds = 0.0
     private var lapses = 0
     private var lapseSeconds = 0.0
-    private var switches = 0
+    private(set) var switches = 0
     private var dwells: [Double] = []
-    private var keystrokes = 0
+    private(set) var keystrokes = 0
     private var sessions = 0
     private var resumes: [Double] = []
 

@@ -17,6 +17,10 @@ enum Config {
     /// the sandboxed main app may look it up. Must match the launchd plist.
     static var agentMachServiceName: String { "\(appGroupID).agent" }
 
+    /// Raised whenever app and agent have to match. After an update the old agent keeps
+    /// running; the app sees the lower number and restarts it.
+    static let agentProtocolVersion = 3
+
     /// Length of one analysis window.
     static let windowLength: TimeInterval = 15 * 60
     /// How often the agent moves events from the ring buffer into accumulators.

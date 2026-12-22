@@ -34,6 +34,7 @@ struct SimulatedDataset: Sendable {
     var keyboard: [KeyboardWindow] = []
     var pointer: [PointerWindow] = []
     var context: [ContextWindow] = []
+    var camera: [CameraWindow] = []
     var gaps: [Gap] = []
     var events: [LogEvent] = []
     var selfReports: [SelfReport] = []
@@ -53,6 +54,7 @@ enum Simulator {
                                StarterPreset(name: "L-theanine", amount: 200)]
     /// Longer ago than the baseline lookback, so the beat is already found again.
     static let laterRoutineDays = 15
+    static let cameraDays = 14
 
     // MARK: Ground truth
 
@@ -113,6 +115,8 @@ enum Simulator {
     /// Raw windows and entries, as the agent and the menu bar would have produced them.
     static func dataset(_ person: SimulatedPerson, calendar: Calendar = .current) -> SimulatedDataset {
         var rng = SeededGenerator(seed: person.seed)
+        // Its own sequence, so that signals added later do not change the numbers above.
+        var extra = SeededGenerator(seed: person.seed &+ 1)
         var out = SimulatedDataset()
         let lastDay = calendar.startOfDay(for: person.end)
         var weekdayIndex = 0
@@ -167,8 +171,16 @@ enum Simulator {
                 let d = drift(hour + windowMinutes / 120)
                 let windowStart = at(hour)
                 let app: AppCategory = [.writing, .coding, .browser, .communication][Int(uniform(&rng) * 4) % 4]
-                out.keyboard.append(keyboardWindow(start: windowStart, app: app, drift: d, person, &rng))
-                out.pointer.append(pointerWindow(start: windowStart, app: app, drift: d, person, &rng))
+                var keyboard = keyboardWindow(start: windowStart, app: app, drift: d, person, &rng)
+                var pointer = pointerWindow(start: windowStart, app: app, drift: d, person, &rng)
+                addCorrections(to: &keyboard, drift: d, person, &extra)
+                addMovement(to: &pointer, drift: d, person, &extra)
+                out.keyboard.append(keyboard)
+                out.pointer.append(pointer)
+                // The camera is switched on for the last two weeks, in most work windows.
+                if !weekend, offset >= person.days - cameraDays, uniform(&extra) < 0.8 {
+                    out.camera.append(cameraWindow(start: windowStart, drift: d, person, &extra))
+                }
                 sinceBreak += windowMinutes
                 out.context.append(contextWindow(start: windowStart, drift: d, minutesSinceBreak: sinceBreak,
                                                  person, &rng))
@@ -268,6 +280,45 @@ enum Simulator {
             submovementsMedian: value("pt.submovements", 1.4, d, p, &rng),
             brakingShare: value("pt.braking", 0.3, d, sensitivity: 0.2, p, &rng),
             restJitterPx: value("pt.restJitter", 2.5, d, p, &rng))
+    }
+
+    private static func addCorrections(to w: inout KeyboardWindow, drift d: Double,
+                                       _ p: SimulatedPerson, _ rng: inout SeededGenerator) {
+        w.metrics = KeyboardWindow.currentMetrics
+        w.correctionLoad = value("kb.correctionLoad", 0.11, d, sensitivity: 0.5, p, &rng)
+        w.restartRate = value("kb.restarts", 1.2, d, sensitivity: 0.6, p, &rng)
+        w.undoRate = value("kb.undoRate", 0.4, d, sensitivity: 0.4, p, &rng)
+        w.correctionPauseMs = value("kb.correctionPause", 420, d, p, &rng)
+    }
+
+    private static func addMovement(to w: inout PointerWindow, drift d: Double,
+                                    _ p: SimulatedPerson, _ rng: inout SeededGenerator) {
+        w.metrics = PointerWindow.currentMetrics
+        w.aimlessShare = min(0.95, value("pt.aimless", 0.3, d, sensitivity: 0.4, p, &rng))
+        w.hesitationsPer1000Px = value("pt.hesitations", 0.9, d, p, &rng)
+        w.paceCV = value("pt.paceSpread", 0.55, d, sensitivity: 0.25, p, &rng)
+    }
+
+    private static func cameraWindow(start: Date, drift d: Double,
+                                     _ p: SimulatedPerson, _ rng: inout SeededGenerator) -> CameraWindow {
+        let coverage = 0.2
+        let minutes = windowMinutes * coverage
+        let share = min(0.9, value("cam.lookAwayShare", 0.12, d, sensitivity: 0.6, p, &rng))
+        var w = CameraWindow(
+            id: UUID(), start: start, duration: windowMinutes * 60, coverage: coverage, noFaceShare: 0.05, lookAwayShare: share,
+            lookAwayCount: Int((value("cam.lookAwayRate", 3, d, sensitivity: 0.5, p, &rng) * minutes).rounded()),
+            lookAwayMeanDurationSec: value("cam.lookAwayDuration", 2.4, d, p, &rng),
+            returnTimeMedianSec: value("cam.returnTime", 2, d, p, &rng),
+            headUnrestDeg: value("cam.headUnrest", 4, d, p, &rng),
+            blinkRatePerMin: value("cam.blinkRate", 14, d, p, &rng))
+        w.presentLookAwayShare = share
+        w.absenceShare = 0.04
+        w.faceSizeMedian = 0.24 * exp(0.05 * gaussian(&rng))
+        w.eyesUsedShare = 1
+        w.gazeSpreadDeg = value("cam.gazeSpread", 5, d, p, &rng)
+        w.lookDownShare = value("cam.lookDown", 0.05, d, sensitivity: 0.6, p, &rng)
+        w.eyesClosedShare = value("cam.eyesClosed", 0.01, d, p, &rng)
+        return w
     }
 
     private static func contextWindow(start: Date, drift d: Double, minutesSinceBreak: Double,

@@ -55,23 +55,29 @@ enum TrackingVerdict {
     /// Correlations below this are too weak to call "tracks".
     static let meaningfulR = 0.15
 
-    static func evaluate(points: [IndexPoint], reactionTests: [ReactionTestResult], selfReports: [SelfReport],
-                         resamples: Int = 500, seed: UInt64 = 23,
-                         calendar: Calendar = .current) -> TrackingCheck {
+    struct Pair { var drift: Double; var reference: Double; var day: Date; var time: Date }
+
+    /// One pair per reference: the Drift point closest in time (within the pairing window).
+    static func pairs(points: [IndexPoint], reactionTests: [ReactionTestResult], selfReports: [SelfReport],
+                      calendar: Calendar) -> [Pair] {
         let references = WeightAdapter.standardized(reactionTests.map { ($0.time, $0.lapses.map(Double.init) ?? $0.spreadMs) })
             + WeightAdapter.standardized(selfReports.map { ($0.time, Double(5 - $0.focus)) })
 
-        // One pair per reference: the Drift point closest in time (within the pairing window).
-        struct Pair { var drift: Double; var reference: Double; var day: Date }
         var pairs: [Pair] = []
         for (time, reference) in references {
             guard let point = points
                 .filter({ abs($0.time.timeIntervalSince(time)) <= WeightAdapter.pairingWindow })
                 .min(by: { abs($0.time.timeIntervalSince(time)) < abs($1.time.timeIntervalSince(time)) })
             else { continue }
-            pairs.append(Pair(drift: point.value, reference: reference, day: calendar.startOfDay(for: time)))
+            pairs.append(Pair(drift: point.value, reference: reference, day: calendar.startOfDay(for: time), time: time))
         }
+        return pairs
+    }
 
+    static func evaluate(points: [IndexPoint], reactionTests: [ReactionTestResult], selfReports: [SelfReport],
+                         resamples: Int = 500, seed: UInt64 = 23,
+                         calendar: Calendar = .current) -> TrackingCheck {
+        let pairs = pairs(points: points, reactionTests: reactionTests, selfReports: selfReports, calendar: calendar)
         let byDay = Dictionary(grouping: pairs, by: \.day).values.map { Array($0) }
         let checkInsNeeded = max(0, minimumPairs - pairs.count)
         let daysNeeded = max(0, minimumDays - byDay.count)
@@ -94,5 +100,63 @@ enum TrackingVerdict {
         }
         return TrackingCheck(verdict: verdict, correlation: interval, pairs: pairs.count, days: byDay.count,
                              checkInsNeeded: 0, daysNeeded: 0)
+    }
+}
+
+/// "Is the camera worth it?" Over the slots measured with the camera, compares how well
+/// Drift follows you with and without it. The camera costs the most trust and energy,
+/// so it has to earn its place.
+struct CameraCheck: Sendable, Equatable {
+    enum Verdict: Sendable { case collecting, helps, noDifference, hurts }
+
+    var verdict: Verdict
+    var pairs: Int
+    var days: Int
+
+    static let collecting = CameraCheck(verdict: .collecting, pairs: 0, days: 0)
+
+    var sentence: String {
+        switch verdict {
+        case .collecting:
+            "Needs \(max(1, TrackingVerdict.minimumPairs - pairs)) more check-ins or reaction checks while the camera is on, over at least \(TrackingVerdict.minimumDays) days, before Takt can say whether it adds anything."
+        case .helps: "With the camera, Drift follows you more closely than without it (\(days) days)."
+        case .noDifference: "So far the camera makes no clear difference (\(days) days). Switching it off costs you nothing."
+        case .hurts: "With the camera, Drift follows you less closely than without it (\(days) days). Better off."
+        }
+    }
+
+    static func evaluate(rows: [FeatureRow], baseline: Baseline, reactionTests: [ReactionTestResult],
+                         selfReports: [SelfReport], resamples: Int = 500, seed: UInt64 = 29,
+                         calendar: Calendar = .current) -> CameraCheck {
+        let with = DriftIndex.points(rows: rows, baseline: baseline).filter { $0.families?[.attention] != nil }
+        guard !with.isEmpty else { return .collecting }
+        let slots = Set(with.map(\.time))
+        let without = DriftIndex.points(rows: rows.filter { $0.group.source != .camera }, baseline: baseline)
+            .filter { slots.contains($0.time) }
+        func pairs(_ points: [IndexPoint]) -> [Date: TrackingVerdict.Pair] {
+            Dictionary(TrackingVerdict.pairs(points: points, reactionTests: reactionTests,
+                                             selfReports: selfReports, calendar: calendar)
+                .map { ($0.time, $0) }, uniquingKeysWith: { a, _ in a })
+        }
+        let a = pairs(with), b = pairs(without)
+        struct Both { var with: Double; var without: Double; var reference: Double }
+        var byDay: [Date: [Both]] = [:]
+        for (time, pair) in a {
+            guard let other = b[time] else { continue }
+            byDay[pair.day, default: []].append(Both(with: pair.drift, without: other.drift, reference: pair.reference))
+        }
+        let count = byDay.values.reduce(0) { $0 + $1.count }
+        guard count >= TrackingVerdict.minimumPairs, byDay.count >= TrackingVerdict.minimumDays else {
+            return CameraCheck(verdict: .collecting, pairs: count, days: byDay.count)
+        }
+        let units = byDay.keys.sorted().map { byDay[$0]! }
+        let gain = Bootstrap.interval(units: units, resamples: resamples, seed: seed) { days in
+            let flat = days.flatMap { $0 }
+            let reference = flat.map(\.reference)
+            return RobustStats.pearson(flat.map(\.with), reference) - RobustStats.pearson(flat.map(\.without), reference)
+        }
+        let verdict: Verdict = !gain.isFinite ? .noDifference
+            : gain.lower > 0 ? .helps : gain.upper < 0 ? .hurts : .noDifference
+        return CameraCheck(verdict: verdict, pairs: count, days: byDay.count)
     }
 }

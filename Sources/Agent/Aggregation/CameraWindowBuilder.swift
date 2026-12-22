@@ -48,6 +48,14 @@ enum CameraWindowBuilder {
             if !pitches.isEmpty { window.relativePitchDeg = RobustStats.median(pitches) - center.pitch }
             if !yaws.isEmpty { window.relativeYawDeg = RobustStats.median(yaws) - center.yaw }
         }
+        if faceFrames > 0 {
+            window.eyesUsedShare = Double(samples.reduce(0) { $0 + ($1.framesWithEyes ?? 0) }) / Double(faceFrames)
+            window.lookDownShare = Double(samples.reduce(0) { $0 + ($1.framesLookDown ?? 0) }) / Double(faceFrames)
+        }
+        let spreads = samples.compactMap(\.gazeSpreadDeg)
+        if !spreads.isEmpty { window.gazeSpreadDeg = RobustStats.median(spreads) }
+        let closed = samples.compactMap(\.eyesClosedSeconds)
+        if !closed.isEmpty, faceSeconds > 0 { window.eyesClosedShare = min(1, closed.reduce(0, +) / faceSeconds) }
         return window
     }
 }

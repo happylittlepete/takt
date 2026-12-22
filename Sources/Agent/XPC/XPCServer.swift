@@ -5,6 +5,8 @@ import Foundation
 final class XPCServer: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
     private let listener: NSXPCListener
     private let service: AgentService
+    private let lock = NSLock()
+    private var connections: [ObjectIdentifier: NSXPCConnection] = [:]
 
     @MainActor
     init(controller: AgentController) {
@@ -22,8 +24,24 @@ final class XPCServer: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
         connection.exportedInterface = NSXPCInterface(with: SensorAgentXPC.self)
         connection.exportedObject = service
+        connection.remoteObjectInterface = NSXPCInterface(with: AgentObserverXPC.self)
+        let id = ObjectIdentifier(connection)
+        connection.invalidationHandler = { [weak self] in
+            self?.lock.withLock { _ = self?.connections.removeValue(forKey: id) }
+        }
+        lock.withLock { connections[id] = connection }
         connection.resume()
         return true
+    }
+
+    /// Pushes the status to the app, if it is connected.
+    func broadcast(_ status: AgentStatus) {
+        let open = lock.withLock { Array(connections.values) }
+        guard !open.isEmpty else { return }
+        let data = XPCCoding.encode(status)
+        for connection in open {
+            (connection.remoteObjectProxyWithErrorHandler { @Sendable _ in } as? AgentObserverXPC)?.statusChanged(data)
+        }
     }
 }
 
@@ -75,9 +93,9 @@ final class AgentService: NSObject, SensorAgentXPC, @unchecked Sendable {
         }
     }
 
-    func cameraPreview(reply: @escaping @Sendable (Data?) -> Void) {
+    func cameraPreview(seconds: Double, reply: @escaping @Sendable (Data?) -> Void) {
         Task { @MainActor in
-            controller.cameraPreview { preview in reply(preview.map { XPCCoding.encode($0) }) }
+            controller.cameraPreview(seconds: seconds) { reply(XPCCoding.encode($0)) }
         }
     }
 

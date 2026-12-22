@@ -22,7 +22,6 @@ final class EventTap: @unchecked Sendable {
     }()
     private var converter = EventTimestampConverter()
 
-
     init(buffer: EventRingBuffer, context: InputContext) {
         self.buffer = buffer
         self.context = context
@@ -30,9 +29,11 @@ final class EventTap: @unchecked Sendable {
 
     var isRunning: Bool { thread != nil }
 
-    /// NSEvent type 29 (gesture: magnify, rotate, swipe) has no CGEventType case.
-    private static let gestureEventType: UInt32 = 29
+    /// Option-delete removes a word: counted as a run of this many deletes.
+    private static let wordLength = 5
 
+    /// Trackpad touch events (NSEvent type 29) are left out on purpose: they arrive by the
+    /// hundred while a finger rests on the pad and say nothing that moves and scrolls do not.
     private static let eventMask: CGEventMask = {
         let types: [CGEventType] = [
             .keyDown, .keyUp, .flagsChanged,
@@ -40,9 +41,7 @@ final class EventTap: @unchecked Sendable {
             .leftMouseDown, .leftMouseUp, .rightMouseDown,
             .scrollWheel,
         ]
-        var mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << CGEventMask($1.rawValue)) }
-        mask |= CGEventMask(1) << CGEventMask(gestureEventType)
-        return mask
+        return types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << CGEventMask($1.rawValue)) }
     }()
 
     /// Starts the tap thread. Returns false if the tap could not be created
@@ -118,19 +117,28 @@ final class EventTap: @unchecked Sendable {
 
         switch type {
         case .keyDown:
-            if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return }
             context.keyDownsSeen.add(1, ordering: .relaxed)
             guard context.keyboardEnabled.load(ordering: .relaxed) else { return }
             // Key code is read, reduced and used as an array index here; it is not stored anywhere else.
             let code = event.getIntegerValueField(.keyboardEventKeycode)
-            let category = KeyClassifier.category(keyCode: code, flags: event.flags)
+            let category = KeyClassifier.category(keyCode: code, flags: event.flags,
+                                                  undoKeyCode: context.undoKeyCode.load(ordering: .relaxed))
+            if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 {
+                // Holding delete wipes a sentence: that is a correction. Other held keys are not rhythm.
+                if category == .delete { pushKey(timestamp, .deleteRepeat, category, app) }
+                return
+            }
             if code >= 0, code < 128 { downTimes[Int(code)] = timestamp }
             pushKey(timestamp, .keyDown, category, app)
+            if category == .delete, event.flags.contains(.maskAlternate) {
+                for _ in 1..<Self.wordLength { pushKey(timestamp, .deleteRepeat, category, app) }
+            }
 
         case .keyUp:
             guard context.keyboardEnabled.load(ordering: .relaxed) else { return }
             let code = event.getIntegerValueField(.keyboardEventKeycode)
-            let category = KeyClassifier.category(keyCode: code, flags: event.flags)
+            let category = KeyClassifier.category(keyCode: code, flags: event.flags,
+                                                  undoKeyCode: context.undoKeyCode.load(ordering: .relaxed))
             var hold: Float = 0
             if code >= 0, code < 128 {
                 let down = downTimes[Int(code)]
@@ -166,14 +174,14 @@ final class EventTap: @unchecked Sendable {
             pushPointer(timestamp, .secondaryDown, event, app, dx: 0, dy: 0)
 
         case .scrollWheel:
+            // After a flick the page coasts on for a second or more. That is physics, not you.
+            guard event.getIntegerValueField(.scrollWheelEventMomentumPhase) == 0 else { return }
             pushPointer(timestamp, .scroll, event, app,
                         dx: Float(event.getDoubleValueField(.scrollWheelEventPointDeltaAxis2)),
                         dy: Float(event.getDoubleValueField(.scrollWheelEventPointDeltaAxis1)))
 
         default:
-            if type.rawValue == Self.gestureEventType {
-                pushPointer(timestamp, .gesture, event, app, dx: 0, dy: 0)
-            }
+            break
         }
     }
 

@@ -8,7 +8,7 @@ struct HealthCheckTests {
                         permission: Bool = true, sensors: SensorSettings = .all) -> AgentStatus {
         AgentStatus(state: state, gapReason: gap, since: now.addingTimeInterval(-minutes * 60), pendingBatches: 0,
                     inputPermission: permission, cameraEnabled: false, cameraSampling: false, droppedEvents: 0,
-                    sensors: sensors)
+                    sensors: sensors, protocolVersion: Config.agentProtocolVersion)
     }
 
     private func facts(_ change: (inout HealthCheck.Facts) -> Void = { _ in }) -> HealthCheck.Facts {
@@ -26,6 +26,24 @@ struct HealthCheckTests {
         let check = HealthCheck.evaluate(facts(), now: now)
         #expect(check.state == .ok)
         #expect(check.items.allSatisfy { $0.state == .ok && $0.fix == nil })
+    }
+
+    @Test func agentFromBeforeAnUpdateIsRestarted() throws {
+        let f = facts { $0.status?.protocolVersion = nil }
+        #expect(try item("Sensor agent", f).fix == .restartAgent)
+    }
+
+    @Test func cameraLineOnlyWhileSwitchedOn() throws {
+        #expect(!HealthCheck.evaluate(facts(), now: now).items.contains { $0.title == "Camera" })
+        var on = CameraConfig.default
+        on.mode = .sampling
+        let running = facts { $0.status?.camera = on }
+        #expect(try item("Camera", running).state == .ok)
+        let denied = facts { $0.status?.camera = on; $0.status?.cameraProblem = .notAllowed }
+        #expect(try item("Camera", denied).fix == .openCamera)
+        // Dark room: no measurement, but nothing to repair.
+        let dark = facts { $0.status?.camera = on; $0.status?.cameraProblem = .tooDark }
+        #expect(HealthCheck.evaluate(dark, now: now).state == .waiting)
     }
 
     @Test func silentAgentNeedsAttentionEvenWithAnOldStatus() throws {

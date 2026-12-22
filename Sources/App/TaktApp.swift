@@ -11,13 +11,14 @@ struct TaktApp: App {
             MenuBarView()
                 .environment(model)
         } label: {
-            MenuBarGlyphView(glyph: model.menuBarGlyph)
+            MenuBarIconView(icon: model.menuBarIcon)
                 .background(WindowOpener())
         }
         .menuBarExtraStyle(.window)
 
-        // The squirrel: one click answers "is everything running?".
-        MenuBarExtra {
+        // The squirrel: one click answers "is everything running?". Can be hidden in
+        // Settings; what needs you also shows up behind the Takt icon.
+        MenuBarExtra(isInserted: Bindable(model).showSquirrel) {
             HealthView()
                 .environment(model)
         } label: {
@@ -128,9 +129,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 model.logUsualStarters()
             case Reminders.actionSkipped:
                 model.logEvent(.noStarter)
-            case Reminders.actionStartCheck, UNNotificationDefaultActionIdentifier
-                where category == Reminders.checkCategory:
+            case Reminders.actionStartCheck,
+                 UNNotificationDefaultActionIdentifier where category == Reminders.checkCategory:
                 NotificationCenter.default.post(name: .taktOpen, object: "reaction-check")
+            case UNNotificationDefaultActionIdentifier where category == Reminders.healthCategory:
+                NotificationCenter.default.post(name: .taktOpen, object: "sensors")
             case Reminders.actionSleep:
                 if let hours = text.flatMap(Reminders.parseHours) {
                     // Sleep of last night, logged at wake-up time.

@@ -3,6 +3,14 @@ import Foundation
 /// XPC client for the sensor agent. Verifies the agent's code signature.
 @MainActor
 final class AgentClient {
+    /// The agent pushed a new status.
+    var onStatus: ((AgentStatus) -> Void)?
+    /// The agent quit or crashed while connected. launchd starts it again on the next call.
+    var onInterruption: (() -> Void)?
+
+    /// Long enough for launchd to start the agent on demand.
+    static let timeout: TimeInterval = 5
+
     private var connection: NSXPCConnection?
 
     func status() async -> AgentStatus? {
@@ -11,20 +19,9 @@ final class AgentClient {
         }
     }
 
-    /// Like `status()`, but nil when the agent does not answer in time.
-    func status(timeout: Duration) async -> AgentStatus? {
-        await withCheckedContinuation { continuation in
-            let once = ResumeOnce(continuation)
-            Task { once.resume(await status()) }
-            Task {
-                try? await Task.sleep(for: timeout)
-                once.resume(nil)
-            }
-        }
-    }
-
+    /// The oldest batches; ask again after acknowledging until none are left.
     func pendingBatches() async -> [WindowBatch] {
-        await call(default: []) { proxy, done in
+        await call(default: [], timeout: 30) { proxy, done in
             proxy.fetchPendingBatches { data in done(XPCCoding.decode([WindowBatch].self, from: data) ?? []) }
         }
     }
@@ -51,9 +48,9 @@ final class AgentClient {
         await call(default: ()) { proxy, done in proxy.setSensors(payload) { done(()) } }
     }
 
-    func cameraPreview() async -> CameraPreview? {
-        await call(default: nil) { proxy, done in
-            proxy.cameraPreview { data in done(data.flatMap { XPCCoding.decode(CameraPreview.self, from: $0) }) }
+    func cameraPreview(seconds: Double) async -> CameraPreview? {
+        await call(default: nil, timeout: seconds + 12) { proxy, done in
+            proxy.cameraPreview(seconds: seconds) { data in done(data.flatMap { XPCCoding.decode(CameraPreview.self, from: $0) }) }
         }
     }
 
@@ -71,8 +68,9 @@ final class AgentClient {
 
     // MARK: Plumbing
 
+    /// Every call ends: with the reply, with an error, or with `fallback` after `timeout`.
     private func call<T: Sendable>(
-        default fallback: T,
+        default fallback: T, timeout: TimeInterval = AgentClient.timeout,
         _ body: (SensorAgentXPC, @escaping @Sendable (T) -> Void) -> Void
     ) async -> T {
         await withCheckedContinuation { continuation in
@@ -85,6 +83,7 @@ final class AgentClient {
                 return
             }
             body(proxy) { once.resume($0) }
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { once.resume(fallback) }
         }
     }
 
@@ -93,12 +92,34 @@ final class AgentClient {
         let c = NSXPCConnection(machServiceName: Config.agentMachServiceName, options: [])
         c.remoteObjectInterface = NSXPCInterface(with: SensorAgentXPC.self)
         c.setCodeSigningRequirement(Config.codeSigningRequirement(for: Config.agentBundleID))
+        c.exportedInterface = NSXPCInterface(with: AgentObserverXPC.self)
+        c.exportedObject = StatusReceiver { [weak self] status in
+            Task { @MainActor in self?.onStatus?(status) }
+        }
+        let id = ObjectIdentifier(c)
         c.invalidationHandler = { @Sendable [weak self] in
-            Task { @MainActor in self?.connection = nil }
+            Task { @MainActor in
+                if let current = self?.connection, ObjectIdentifier(current) == id { self?.connection = nil }
+            }
+        }
+        c.interruptionHandler = { @Sendable [weak self] in
+            Task { @MainActor in self?.onInterruption?() }
         }
         c.resume()
         connection = c
         return c
+    }
+}
+
+private final class StatusReceiver: NSObject, AgentObserverXPC {
+    private let handler: @Sendable (AgentStatus) -> Void
+
+    init(handler: @escaping @Sendable (AgentStatus) -> Void) {
+        self.handler = handler
+    }
+
+    func statusChanged(_ status: Data) {
+        if let status = XPCCoding.decode(AgentStatus.self, from: status) { handler(status) }
     }
 }
 

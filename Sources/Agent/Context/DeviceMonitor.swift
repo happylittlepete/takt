@@ -19,6 +19,9 @@ final class DeviceMonitor {
     private(set) var attributionAvailable = false
     private(set) var externalDisplay = false
     var onDisplayChange: ((Bool) -> Void)?
+    /// Built-in or not, per device: a value arrives for every pointer movement, so the
+    /// device properties are read once and not each time.
+    private var externalDevices: [IOHIDDevice: Bool] = [:]
 
     init(context: InputContext) {
         self.context = context
@@ -65,6 +68,11 @@ final class DeviceMonitor {
             let isKey = IOHIDElementGetUsagePage(element) == UInt32(kHIDPage_KeyboardOrKeypad)
             MainActor.assumeIsolated { monitor.noteValue(from: device, isKey: isKey) }
         }, opaqueSelf)
+        IOHIDManagerRegisterDeviceRemovalCallback(manager, { ctx, _, _, device in
+            guard let ctx else { return }
+            let monitor = Unmanaged<DeviceMonitor>.fromOpaque(ctx).takeUnretainedValue()
+            MainActor.assumeIsolated { _ = monitor.externalDevices.removeValue(forKey: device) }
+        }, opaqueSelf)
 
         IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
         let result = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
@@ -83,7 +91,11 @@ final class DeviceMonitor {
     }
 
     private func noteValue(from device: IOHIDDevice, isKey: Bool) {
-        let external = !Self.isBuiltIn(device)
+        let external = externalDevices[device] ?? {
+            let value = !Self.isBuiltIn(device)
+            externalDevices[device] = value
+            return value
+        }()
         if isKey {
             let cls: DeviceClass = external ? .external : .builtIn
             context.keyboardDevice.store(cls.rawValue, ordering: .relaxed)

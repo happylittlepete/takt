@@ -11,6 +11,7 @@ enum KeyCategory: UInt8, Codable, Sendable, CaseIterable {
     case navigation     // arrows, home/end, page up/down
     case modifier       // shift, cmd, option, ctrl, caps, fn
     case shortcut       // any key while cmd or ctrl is held
+    case undo           // cmd-Z: taking something back, like delete
     case other          // tab, escape, function keys
 }
 
@@ -100,6 +101,20 @@ struct KeyboardWindow: Codable, Sendable, Identifiable, Hashable {
     var correctionDepth: Double? = nil
     /// Share of delete runs with 5 or more deletes ("start the sentence again").
     var longCorrectionShare: Double? = nil
+
+    // Corrections, second version: held and word-wise deletes and undo count too.
+    /// Set from version 2 on; run lengths of older windows missed held deletes.
+    var metrics: Int? = nil
+    /// Share of all key activity that takes something back (deletes, held deletes, undo).
+    var correctionLoad: Double? = nil
+    /// Corrections that start within a few keys of the last one, per 100 keystrokes.
+    var restartRate: Double? = nil
+    /// Undo per 100 keystrokes.
+    var undoRate: Double? = nil
+    /// Median time from the last delete of a run to the next letter.
+    var correctionPauseMs: Double? = nil
+
+    static let currentMetrics = 2
 }
 
 struct PointerWindow: Codable, Sendable, Identifiable, Hashable {
@@ -128,6 +143,18 @@ struct PointerWindow: Codable, Sendable, Identifiable, Hashable {
     var brakingShare: Double? = nil
     /// Median pointer path (px) in the 300 ms before a click while nearly at rest.
     var restJitterPx: Double? = nil
+
+    // Movement between clicks (trackpad or mouse), second version.
+    /// Set from version 2 on; older windows counted the trackpad's coasting as scrolling.
+    var metrics: Int? = nil
+    /// Share of movements that end in neither a click nor a scroll.
+    var aimlessShare: Double? = nil
+    /// Short stops (0.1–0.5 s) in the middle of a movement, per 1000 px.
+    var hesitationsPer1000Px: Double? = nil
+    /// Coefficient of variation of the speed from one movement to the next.
+    var paceCV: Double? = nil
+
+    static let currentMetrics = 2
 }
 
 struct CameraWindow: Codable, Sendable, Identifiable, Hashable {
@@ -153,6 +180,16 @@ struct CameraWindow: Codable, Sendable, Identifiable, Hashable {
     /// Median head pitch relative to the saved sitting position, degrees (positive = leaning in/down).
     var relativePitchDeg: Double? = nil
     var relativeYawDeg: Double? = nil
+
+    // Gaze (optional: head-only windows do not have them).
+    /// Share of face frames measured with head and eyes; 0 = head angle alone.
+    var eyesUsedShare: Double? = nil
+    /// Spread of the direction of view while on the screen, degrees.
+    var gazeSpreadDeg: Double? = nil
+    /// Share of the time at the desk spent looking below the screen (phone, notes, keys).
+    var lookDownShare: Double? = nil
+    /// Share of the time at the desk with the eyes closed for 0.5 s or longer.
+    var eyesClosedShare: Double? = nil
 }
 
 /// Work context of one window, across all devices and programs.
@@ -216,13 +253,31 @@ struct CameraSample: Codable, Sendable {
     /// Absolute median angles in degrees (for preview and calibration).
     var yawMedianDeg: Double? = nil
     var pitchMedianDeg: Double? = nil
+    /// Median pupil offsets (for calibration); nil if the eyes could not be read.
+    var eyeXMedian: Double? = nil
+    var eyeYMedian: Double? = nil
+    /// Face frames measured with head and eyes. 0 = the whole sample is head-only.
+    var framesWithEyes: Int? = nil
+    var framesLookDown: Int? = nil
+    var gazeSpreadDeg: Double? = nil
+    var eyesClosedSeconds: Double? = nil
+    /// Where most of the sample was spent (for the preview).
+    var direction: GazeDirection? = nil
 }
 
 /// Settings the agent applies to the Vision service for one sample.
 struct VisionConfig: Codable, Sendable {
-    var centerYawDeg: Double
-    var centerPitchDeg: Double
-    static let neutral = VisionConfig(centerYawDeg: 0, centerPitchDeg: 0)
+    var calibration: GazeCalibration?
+    /// Keep the camera running this long after the sample, so that a preview made of
+    /// many short samples does not switch it on and off. It always stops by itself.
+    var holdSeconds: Double = 0
+    static let neutral = VisionConfig()
+}
+
+/// Answer of the Vision service: numbers, or the reason there are none.
+struct CaptureReply: Codable, Sendable {
+    var sample: CameraSample?
+    var problem: CameraProblem?
 }
 
 // MARK: - Agent status
@@ -251,6 +306,22 @@ struct AgentStatus: Codable, Sendable {
     var lastCameraMeasurement: CameraMeasurement? = nil
     var sensors: SensorSettings? = nil
     var devices: DeviceInfo? = nil
+    var cameraProblem: CameraProblem? = nil
+    /// Several samples in a row without a full measurement.
+    var cameraTrouble: CameraTrouble? = nil
+    var live: LiveWindow? = nil
+    /// `Config.agentProtocolVersion` of the running agent; nil = older than this field.
+    var protocolVersion: Int? = nil
+}
+
+/// How much the window being recorded right now holds. Counts only.
+struct LiveWindow: Codable, Sendable, Hashable {
+    var start: Date
+    var keystrokes: Int
+    var pointerMoves: Int
+    var clicks: Int
+    var appSwitches: Int
+    var cameraSeconds: Double
 }
 
 // MARK: - Camera and sensor control (agent owns the state)
@@ -294,20 +365,37 @@ struct CameraConfig: Codable, Sendable, Hashable {
     var schedule: CameraSchedule
     /// End of the current work block (mode `.workBlocks`).
     var workBlockUntil: Date?
-    /// Saved sitting position; head angles are measured relative to it.
-    var centerYawDeg: Double?
-    var centerPitchDeg: Double?
+    /// Where the screen is, seen from your seat; nil = typical values. The latest one;
+    /// use `calibration(external:)` to get the one that fits the displays.
+    var calibration: GazeCalibration?
+    /// The one for the other display setup, so that docking does not undo it.
+    var otherCalibration: GazeCalibration? = nil
 
     static let `default` = CameraConfig(
         mode: .off, sampleSeconds: 120, periodSeconds: 600,
-        schedule: .workdays, workBlockUntil: nil, centerYawDeg: nil, centerPitchDeg: nil)
+        schedule: .workdays, workBlockUntil: nil, calibration: nil)
 
     var isOn: Bool { mode != .off }
+
+    func calibration(external: Bool) -> GazeCalibration? {
+        [calibration, otherCalibration].compactMap { $0 }.first { $0.externalDisplay == external }
+    }
+
+    /// Replaces the calibration of the same display setup and keeps the other one.
+    mutating func setCalibration(_ new: GazeCalibration) {
+        otherCalibration = calibration(external: !new.externalDisplay)
+        calibration = new
+    }
+
+    mutating func removeCalibration(external: Bool) {
+        calibration = calibration(external: !external)
+        otherCalibration = nil
+    }
 }
 
 enum CameraPauseReason: String, Codable, Sendable {
     case off, outsideSchedule, noWorkBlock, notCapturing, call, cameraBusy
-    case externalDisplay, lowPower, lowBattery, idle, preview
+    case externalDisplay, lowPower, lowBattery, hot, idle, preview
 
     var label: String {
         switch self {
@@ -317,11 +405,20 @@ enum CameraPauseReason: String, Codable, Sendable {
         case .notCapturing: "capture paused or locked"
         case .call: "video call detected"
         case .cameraBusy: "camera in use by another app"
-        case .externalDisplay: "external display"
+        case .externalDisplay: "external display, not calibrated yet"
         case .lowPower: "Low Power Mode"
         case .lowBattery: "battery under 20%"
+        case .hot: "the Mac is too warm"
         case .idle: "no input in the last minute"
         case .preview: "preview running"
+        }
+    }
+
+    /// You or your settings want it that way; whatever happened before does not matter now.
+    var isIntended: Bool {
+        switch self {
+        case .off, .outsideSchedule, .noWorkBlock, .notCapturing: true
+        default: false
         }
     }
 }
@@ -330,6 +427,8 @@ struct CameraMeasurement: Codable, Sendable, Hashable {
     var time: Date
     var duration: TimeInterval
     var faceShare: Double
+    /// Measured with head and eyes; false = head alone.
+    var withEyes: Bool? = nil
 }
 
 struct SensorSettings: Codable, Sendable, Hashable {
@@ -349,13 +448,24 @@ struct DeviceInfo: Codable, Sendable, Hashable {
 
 /// Derived live values for camera setup. Never an image.
 struct CameraPreview: Codable, Sendable, Hashable {
-    var faceFound: Bool
+    var faceFound = false
     var yawDeg: Double?
     var pitchDeg: Double?
-    var relativeYawDeg: Double?
-    var relativePitchDeg: Double?
-    var onScreen: Bool
+    /// Pupil offsets; nil if the eyes could not be read.
+    var eyeX: Double?
+    var eyeY: Double?
+    var direction: GazeDirection?
     var faceSize: Double?
+    var problem: CameraProblem?
+    /// The agent refused: camera off, capture paused, call running …
+    var pauseReason: CameraPauseReason?
+
+    var eyesFound: Bool { eyeX != nil }
+
+    var reading: CalibrationReading? {
+        guard faceFound, let yawDeg, let pitchDeg else { return nil }
+        return CalibrationReading(yaw: yawDeg, pitch: pitchDeg, eyeX: eyeX, eyeY: eyeY)
+    }
 }
 
 // MARK: - Context entered in the main app

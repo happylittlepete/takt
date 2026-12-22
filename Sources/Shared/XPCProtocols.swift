@@ -5,7 +5,8 @@ import Foundation
 /// Payloads are JSON of the fixed `Codable` types in Models.swift.
 @objc protocol SensorAgentXPC {
     func fetchStatus(reply: @escaping @Sendable (Data) -> Void)
-    /// JSON `[WindowBatch]`
+    /// JSON `[WindowBatch]`, oldest first, at most `Outbox.pageSize`. Acknowledge them
+    /// and ask again until the answer is empty.
     func fetchPendingBatches(reply: @escaping @Sendable (Data) -> Void)
     /// JSON `[UUID]` of batches the app has stored.
     func acknowledgeBatches(_ ids: Data, reply: @escaping @Sendable () -> Void)
@@ -16,10 +17,17 @@ import Foundation
     func setCameraConfig(_ config: Data, reply: @escaping @Sendable () -> Void)
     /// JSON `SensorSettings`.
     func setSensors(_ settings: Data, reply: @escaping @Sendable () -> Void)
-    /// Short camera measurement for setup. JSON `CameraPreview`, or nil. Only derived values.
-    func cameraPreview(reply: @escaping @Sendable (Data?) -> Void)
+    /// Short camera measurement for setup and calibration. JSON `CameraPreview`. Only derived values.
+    func cameraPreview(seconds: Double, reply: @escaping @Sendable (Data?) -> Void)
     func requestInputMonitoringAccess(reply: @escaping @Sendable (Bool) -> Void)
     func discardPendingData(reply: @escaping @Sendable () -> Void)
+}
+
+/// Agent -> app, over the connection the app opened: the status changed (paused,
+/// locked, camera measuring …). Keeps the menu bar icon true without polling.
+@objc protocol AgentObserverXPC {
+    /// JSON `AgentStatus`.
+    func statusChanged(_ status: Data)
 }
 
 struct PauseRequest: Codable, Sendable {
@@ -30,9 +38,11 @@ struct PauseRequest: Codable, Sendable {
 
 /// Agent -> Vision XPC service.
 @objc protocol VisionServiceXPC {
-    /// JSON `CameraSample`, or nil if the camera was unavailable. `config` is JSON
-    /// `VisionConfig` (sitting position used as center for look-away).
-    func captureSample(seconds: Double, config: Data, reply: @escaping @Sendable (Data?) -> Void)
+    /// Asks macOS for camera access if it has not been asked yet. JSON `CaptureReply`
+    /// without a sample; no problem = ready. Does not switch the camera on.
+    func prepare(reply: @escaping @Sendable (Data) -> Void)
+    /// JSON `CaptureReply`. `config` is JSON `VisionConfig`.
+    func captureSample(seconds: Double, config: Data, reply: @escaping @Sendable (Data) -> Void)
     func cancel()
 }
 

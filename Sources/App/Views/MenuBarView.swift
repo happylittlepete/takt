@@ -1,17 +1,23 @@
 import Charts
 import SwiftUI
 
-/// Always there: status in one line, today's mini curve, two-second entry,
-/// camera switch and pause with a duration.
+/// Behind the Takt icon: what is running and how, a switch for every sensor, pause,
+/// today's mini curve and two-second entry.
 struct MenuBarView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
     @State private var flash: String?
 
+    /// Counts tick along while the panel is open.
+    private static let refreshInterval: Duration = .seconds(3)
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             statusSection
-            if needsSetup { SetupBanner() }
+            AttentionList()
+            SensorTiles()
+            if model.cameraConfig.isOn, model.cameraConfig.mode == .workBlocks { workBlockSection }
+            Divider()
             if model.isQuietRun {
                 QuietRunNotice(compact: true)
             } else {
@@ -32,13 +38,17 @@ struct MenuBarView: View {
                 Label(flash, systemImage: "checkmark.circle").font(.caption).foregroundStyle(.beat)
             }
             Divider()
-            controlsSection
-            Divider()
             actionsSection
         }
         .padding(14)
         .frame(width: 340)
-        .onAppear { Task { await model.sync() } }
+        .task {
+            await model.sync()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.refreshInterval)
+                await model.refreshStatus()
+            }
+        }
     }
 
     private func show(_ text: String) {
@@ -49,78 +59,56 @@ struct MenuBarView: View {
         }
     }
 
-    private var needsSetup: Bool {
-        !model.agentReachable || model.status?.inputPermission == false || !model.loginItem.isEnabled
-    }
-
     private var statusSection: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            MenuBarGlyphView(glyph: model.menuBarGlyph)
+        HStack(alignment: .center, spacing: 10) {
+            MenuBarIconView(icon: model.menuBarIcon, size: 26)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(model.statusText).font(.headline)
-                    if model.status?.cameraSampling == true {
-                        Circle().fill(.beat).frame(width: 7, height: 7).help("Camera sampling now")
-                    }
-                }
+                Text(model.statusText).font(.headline)
                 if let status = model.status {
-                    Text("since \(status.since.formatted(date: .omitted, time: .shortened))")
+                    Text("since \(status.since.formatted(date: Calendar.current.isDateInToday(status.since) ? .omitted : .abbreviated, time: .shortened))")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
             Spacer()
-        }
-    }
-
-    private var controlsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
             if let status = model.status, status.state != .permissionMissing {
-                HStack {
-                    if status.state == .paused {
-                        Button("Resume") { Task { await model.setPaused(false) } }
-                    } else {
-                        Menu("Pause") {
-                            Button("30 minutes") { pause(minutes: 30) }
-                            Button("1 hour") { pause(minutes: 60) }
-                            Button("Until tomorrow") {
-                                let tomorrow = Calendar.current.date(byAdding: .day, value: 1,
-                                    to: Calendar.current.startOfDay(for: Date()))!.addingTimeInterval(6 * 3600)
-                                Task { await model.setPaused(true, until: tomorrow) }
-                            }
-                            Button("Indefinitely") { Task { await model.setPaused(true) } }
+                if status.state == .paused {
+                    Button("Resume") { Task { await model.setPaused(false) } }
+                } else {
+                    Menu("Pause") {
+                        Button("30 minutes") { pause(minutes: 30) }
+                        Button("1 hour") { pause(minutes: 60) }
+                        Button("Until tomorrow") {
+                            let tomorrow = Calendar.current.date(byAdding: .day, value: 1,
+                                to: Calendar.current.startOfDay(for: Date()))!.addingTimeInterval(6 * 3600)
+                            Task { await model.setPaused(true, until: tomorrow) }
                         }
-                        .fixedSize()
+                        Button("Indefinitely") { Task { await model.setPaused(true) } }
                     }
-                    Spacer()
-                    // Camera is a Labs feature: only shown once switched on in Sensors & Privacy.
-                    if model.labsCameraVisible || model.cameraConfig.isOn {
-                        Toggle("Camera (Labs)", isOn: Binding(
-                            get: { model.cameraConfig.isOn },
-                            set: { on in Task { await model.setCameraEnabled(on) } }))
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                    }
-                }
-                if model.cameraConfig.isOn {
-                    HStack {
-                        Text("Camera: \(model.cameraStatusText)").font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        if model.cameraConfig.mode == .workBlocks {
-                            if let until = model.cameraConfig.workBlockUntil, until > Date() {
-                                Button("End block") { Task { await model.endWorkBlock() } }.controlSize(.small)
-                            } else {
-                                Menu("Work block") {
-                                    Button("1 hour") { Task { await model.startWorkBlock(hours: 1) } }
-                                    Button("2 hours") { Task { await model.startWorkBlock(hours: 2) } }
-                                    Button("4 hours") { Task { await model.startWorkBlock(hours: 4) } }
-                                }
-                                .fixedSize().controlSize(.small)
-                            }
-                        }
-                    }
+                    .fixedSize()
                 }
             }
         }
+    }
+
+    private var workBlockSection: some View {
+        HStack {
+            if let until = model.cameraConfig.workBlockUntil, until > Date() {
+                Text("Work block until \(until.formatted(date: .omitted, time: .shortened))")
+                Spacer()
+                Button("End block") { Task { await model.endWorkBlock() } }
+            } else {
+                Text("The camera waits for a work block")
+                Spacer()
+                Menu("Start") {
+                    Button("1 hour") { Task { await model.startWorkBlock(hours: 1) } }
+                    Button("2 hours") { Task { await model.startWorkBlock(hours: 2) } }
+                    Button("4 hours") { Task { await model.startWorkBlock(hours: 4) } }
+                }
+                .fixedSize()
+            }
+        }
+        .font(.caption)
+        .controlSize(.small)
     }
 
     private func pause(minutes: Double) {
@@ -183,42 +171,106 @@ struct TodaySparkline: View {
     }
 }
 
-/// Shown until the agent is registered, reachable and allowed to listen.
-struct SetupBanner: View {
+/// Only what needs you, each line with its button. Empty most of the time.
+struct AttentionList: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label("Setup incomplete", systemImage: "exclamationmark.triangle")
-                .font(.subheadline.bold())
-            if !model.onboardingDone {
-                Text("Takt has not asked for anything yet.").font(.caption)
-                Button("Open the welcome window") {
-                    NotificationCenter.default.post(name: .taktOpen, object: "welcome")
-                }
-            } else if !model.loginItem.isEnabled {
-                Text("1. Allow the sensor agent as a Login Item.").font(.caption)
-                HStack {
-                    Button("Register") { model.loginItem.register() }
-                    if model.loginItem.needsApproval {
-                        Button("Open Login Items") { model.loginItem.openSystemSettings() }
+        let items = model.health.items.filter { $0.state == .attention }
+        if !items.isEmpty || model.errorMessage != nil {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(items) { HealthRow(item: $0) { model.fix($0) } }
+                if let error = model.errorMessage {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(error).font(.caption).fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button("OK") { model.dismissError() }.controlSize(.small)
                     }
                 }
             }
-            if model.onboardingDone, model.status?.inputPermission == false {
-                Text("2. Allow “Input Monitoring” for TaktAgent (not for Takt itself).")
-                    .font(.caption)
-                HStack {
-                    Button("Request") { Task { await model.requestInputMonitoring() } }
-                    Button("Open Settings") { SystemSettingsLinks.openInputMonitoring() }
-                }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.drift.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+}
+
+/// One tile per sensor, in the order of the ticks in the icon. A click switches it.
+struct SensorTiles: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let live = model.status?.live
+        let disabled = !model.agentReachable
+        Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+            GridRow {
+                SensorTile(title: "Keyboard", symbol: "keyboard", isOn: model.sensors.keyboard,
+                           detail: live.map { "\($0.keystrokes) keys" }) { set(\.keyboard, $0) }
+                SensorTile(title: "Touchpad", symbol: "cursorarrow.motionlines", isOn: model.sensors.pointer,
+                           detail: live.map { $0.pointerMoves > 0 ? "\($0.clicks) clicks" : "no movement yet" }) { set(\.pointer, $0) }
             }
-            if model.loginItem.isEnabled, !model.agentReachable {
-                Text("Sensor agent starting… If this stays, check Login Items.").font(.caption)
+            GridRow {
+                SensorTile(title: "App switches", symbol: "rectangle.on.rectangle", isOn: model.sensors.appSwitches,
+                           detail: live.map { "\($0.appSwitches) switches" }) { set(\.appSwitches, $0) }
+                SensorTile(title: "Camera", symbol: "camera", isOn: model.cameraConfig.isOn,
+                           detail: cameraDetail) { on in Task { await model.setCameraEnabled(on) } }
             }
         }
-        .padding(8)
-        .background(Color.drift.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
+        .disabled(disabled)
+        .opacity(disabled ? 0.5 : 1)
+        if let live {
+            Text("Counts since \(live.start.formatted(date: .omitted, time: .shortened)), when the current window began.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    private var cameraDetail: String {
+        if let last = model.status?.lastCameraMeasurement, model.cameraStatusText == "ready" {
+            return "last at \(last.time.formatted(date: .omitted, time: .shortened))"
+        }
+        return model.cameraStatusText
+    }
+
+    private func set(_ path: WritableKeyPath<SensorSettings, Bool>, _ on: Bool) {
+        var settings = model.sensors
+        settings[keyPath: path] = on
+        Task { await model.setSensors(settings) }
+    }
+}
+
+private struct SensorTile: View {
+    let title: String
+    let symbol: String
+    let isOn: Bool
+    let detail: String?
+    let set: (Bool) -> Void
+
+    var body: some View {
+        Button { set(!isOn) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: symbol)
+                    .frame(width: 20)
+                    .foregroundStyle(isOn ? Color.beat : Color.secondary)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(.callout.weight(.medium))
+                    Text(isOn ? (detail ?? "on") : "off")
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: 44, maxHeight: .infinity, alignment: .leading)
+            .background(isOn ? AnyShapeStyle(Color.beat.opacity(0.14)) : AnyShapeStyle(.quaternary.opacity(0.5)),
+                        in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(isOn ? "on, \(detail ?? "")" : "off")
+        .accessibilityAddTraits(.isToggle)
+        .help(isOn ? "Click to switch off" : "Click to switch on")
     }
 }
 

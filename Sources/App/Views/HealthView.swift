@@ -1,28 +1,14 @@
 import SwiftUI
 
-/// The panel behind the squirrel: five lines, each with at most one button.
+/// The panel behind the squirrel: one line per part, each with at most one button.
 /// Opening it runs the check.
 struct HealthView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         HealthPanel(health: model.health, checkedAt: model.healthCheckedAt, isChecking: model.isCheckingHealth,
-                    recheck: { Task { await model.checkHealth() } }, fix: fix)
+                    recheck: { Task { await model.checkHealth() } }, fix: { model.fix($0) })
             .onAppear { Task { await model.checkHealth() } }
-    }
-
-    private func fix(_ fix: HealthCheck.Fix) {
-        switch fix {
-        case .openWelcome: NotificationCenter.default.post(name: .taktOpen, object: "welcome")
-        case .registerAgent:
-            model.loginItem.register()
-            if model.loginItem.needsApproval { model.loginItem.openSystemSettings() }
-        case .openLoginItems: model.loginItem.openSystemSettings()
-        case .requestInputMonitoring: Task { await model.requestInputMonitoring() }
-        case .resume: Task { await model.setPaused(false) }
-        case .openSensors: NotificationCenter.default.post(name: .taktOpen, object: "sensors")
-        case .openNotifications: SystemSettingsLinks.openNotifications()
-        }
     }
 }
 
@@ -44,7 +30,7 @@ struct HealthPanel: View {
                 Text(health.title).font(.headline)
             }
             Divider()
-            ForEach(health.items) { row($0) }
+            ForEach(health.items) { HealthRow(item: $0, fix: fix) }
             Divider()
             HStack {
                 Text(footer).font(.caption).foregroundStyle(.secondary)
@@ -63,7 +49,13 @@ struct HealthPanel: View {
         return checkedAt.map { "Checked \($0.formatted(date: .omitted, time: .standard))" } ?? "Not checked yet"
     }
 
-    private func row(_ item: HealthCheck.Item) -> some View {
+}
+
+struct HealthRow: View {
+    let item: HealthCheck.Item
+    let fix: (HealthCheck.Fix) -> Void
+
+    var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: symbol(item.state))
                 .foregroundStyle(tint(item.state))

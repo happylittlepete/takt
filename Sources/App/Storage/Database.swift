@@ -37,7 +37,9 @@ final class Database: @unchecked Sendable {
     private let fileURL: URL
     private let sealer: Sealer
     private var db: OpaquePointer?
-    private let lock = NSLock()
+    /// Recursive: a transaction holds it, so an entry saved meanwhile on another thread
+    /// is not rolled back along with a failed batch.
+    private let lock = NSRecursiveLock()
 
     static func defaultDirectory() throws -> URL {
         guard let container = FileManager.default.containerURL(
@@ -162,13 +164,23 @@ final class Database: @unchecked Sendable {
     func deleteAll() throws {
         for table in Table.allCases { try exec("DELETE FROM \(table.rawValue);") }
         try exec("VACUUM;")
-        let backups = directory.appending(path: "Backups")
-        try? FileManager.default.removeItem(at: backups)
+        // Old rows can live on in the write-ahead log and in copies set aside as damaged.
+        try exec("PRAGMA wal_checkpoint(TRUNCATE);")
+        let fm = FileManager.default
+        try? fm.removeItem(at: directory.appending(path: "Backups"))
+        for file in (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        where file.lastPathComponent.hasPrefix("takt-corrupt-") {
+            try? fm.removeItem(at: file)
+        }
     }
 
     // MARK: Batches from the agent
 
     func store(_ batch: WindowBatch) throws {
+        try lock.withLock { try storeInTransaction(batch) }
+    }
+
+    private func storeInTransaction(_ batch: WindowBatch) throws {
         try exec("BEGIN;")
         do {
             for w in batch.keyboard { try insert(w, id: w.id, time: w.start, into: .windowKeyboard) }

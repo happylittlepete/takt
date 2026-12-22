@@ -72,11 +72,53 @@ struct LogEventIntent: AppIntent {
     }
 }
 
+/// For a Focus mode or a keyboard shortcut: camera on for deep work, off for the rest.
+struct SwitchCameraIntent: AppIntent {
+    static let title: LocalizedStringResource = "Switch Camera"
+    static let description = IntentDescription("Switches Takt's camera measurements on or off.")
+    static let openAppWhenRun = false
+
+    @Parameter(title: "On", default: true)
+    var on: Bool
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let model = AppModel.shared
+        await model.setCameraEnabled(on)
+        guard model.agentReachable else { return .result(dialog: "The sensor agent does not answer") }
+        return .result(dialog: model.cameraConfig.isOn ? "Camera on" : "Camera off")
+    }
+}
+
+struct PauseCaptureIntent: AppIntent {
+    static let title: LocalizedStringResource = "Pause Capture"
+    static let description = IntentDescription("Pauses or resumes all of Takt's sensors.")
+    static let openAppWhenRun = false
+
+    @Parameter(title: "Pause", default: true)
+    var pause: Bool
+
+    @Parameter(title: "Minutes", description: "Leave empty to pause until you resume.")
+    var minutes: Int?
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let model = AppModel.shared
+        let until = pause ? minutes.map { Date().addingTimeInterval(Double(max(1, $0)) * 60) } : nil
+        await model.setPaused(pause, until: until)
+        return .result(dialog: "\(model.statusText)")
+    }
+}
+
 struct TaktShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: LogStarterIntent(), phrases: ["Log a starter in \(.applicationName)"],
                     shortTitle: "Log Starter", systemImageName: "sunrise")
         AppShortcut(intent: LogEventIntent(), phrases: ["Log an event in \(.applicationName)"],
                     shortTitle: "Log Event", systemImageName: "plus.circle")
+        AppShortcut(intent: SwitchCameraIntent(), phrases: ["Switch the camera in \(.applicationName)"],
+                    shortTitle: "Switch Camera", systemImageName: "camera")
+        AppShortcut(intent: PauseCaptureIntent(), phrases: ["Pause \(.applicationName)"],
+                    shortTitle: "Pause Capture", systemImageName: "pause.circle")
     }
 }

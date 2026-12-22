@@ -11,7 +11,7 @@ struct NoKeyCodeTests {
     }
 
     @Test func keyCategoryIsAClosedSmallEnum() {
-        #expect(KeyCategory.allCases.count == 8)
+        #expect(KeyCategory.allCases.count == 9)
         #expect(MemoryLayout<KeyCategory>.size == 1)
     }
 
@@ -24,6 +24,7 @@ struct NoKeyCodeTests {
         var full = window
         full.ikiMedianMs = 150; full.ikiMadMs = 30; full.ikiCV = 0.4; full.ikiTailRatio = 2
         full.preWordPauseMs = 300; full.intraWordPauseMs = 140; full.correctionDepth = 1.5; full.longCorrectionShare = 0.1
+        full.metrics = 2; full.correctionLoad = 0.1; full.restartRate = 1; full.undoRate = 0.5; full.correctionPauseMs = 400
         let context = ContextWindow(
             id: UUID(), start: Date(), duration: 900, activeSeconds: 600, appSwitches: 4, dwellMedianSec: 120,
             idleLapses: 2, idleLapseSeconds: 40, minutesSinceBreak: 50, keystrokes: 900, typingSessions: 3, duringCall: false)
@@ -47,6 +48,16 @@ struct NoKeyCodeTests {
         #expect(KeyClassifier.category(keyCode: 8, flags: .maskCommand) == .shortcut) // cmd-c
         #expect(KeyClassifier.category(keyCode: 0, flags: .maskShift) == .character)
         #expect(KeyClassifier.category(keyCode: 53, flags: []) == .other)            // escape
+    }
+
+    @Test func undoFollowsTheKeyboardLayout() {
+        let ansi: Int64 = 6, german: Int64 = 16      // the key labelled Z
+        #expect(KeyClassifier.category(keyCode: ansi, flags: .maskCommand) == .undo)
+        #expect(KeyClassifier.category(keyCode: german, flags: .maskCommand, undoKeyCode: german) == .undo)
+        #expect(KeyClassifier.category(keyCode: ansi, flags: .maskCommand, undoKeyCode: german) == .shortcut)
+        // Redo brings something back, and a plain z is a letter.
+        #expect(KeyClassifier.category(keyCode: ansi, flags: [.maskCommand, .maskShift]) == .shortcut)
+        #expect(KeyClassifier.category(keyCode: ansi, flags: []) == .character)
     }
 
     @Test func modifierDirectionFromFlags() {

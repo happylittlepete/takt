@@ -25,7 +25,7 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Takt samples head angle, face size and blinks for short periods. Images stay in memory and are never saved.</string>
+	<string>Takt measures where your head and eyes point: at the screen or away from it. Images stay in memory, are discarded after analysis and are never stored.</string>
 	<key>TaktTeamID</key>
 	<string>$(DEVELOPMENT_TEAM)</string>
 </dict>

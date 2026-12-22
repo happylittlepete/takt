@@ -91,15 +91,15 @@ private struct ReadsStep: View {
             HStack(alignment: .top, spacing: 24) {
                 column(title: "Reads", symbol: "checkmark.circle", tint: .beat, items: [
                     "When keys go down and up",
-                    "Key kind: letter, space, delete …",
-                    "Pointer path, clicks, scrolling",
+                    "Key kind: letter, space, delete, undo …",
+                    "Touchpad and mouse: path, clicks, scrolling",
                     "App category: writing, coding …",
                 ])
                 column(title: "Never reads", symbol: "xmark.circle", tint: .drift, items: [
                     "Which key you pressed",
                     "Text, window titles, URLs",
                     "Passwords (macOS blocks them)",
-                    "Camera images (camera is off)",
+                    "Camera images (the camera is off until you switch it on)",
                 ])
             }
             Text("No part of Takt can reach the network. You can check this any time in Sensors & Privacy.")

@@ -37,6 +37,10 @@ final class WindowAggregator: @unchecked Sendable {
     private var lastTapDisabledCount = 0
     private var lastDrainDate = Date()
     private var droppedTotal = 0
+    private var lastCheckpoint = Date.distantPast
+
+    /// While nothing happens, the crash checkpoint is written this often instead of every drain.
+    static let idleCheckpoint: TimeInterval = 10 * 60
 
     init(buffer: EventRingBuffer, context: InputContext, callbacks: Callbacks) {
         self.buffer = buffer
@@ -46,9 +50,24 @@ final class WindowAggregator: @unchecked Sendable {
 
     // MARK: Public API (thread-safe, hops onto the queue)
 
-    func start() {
+    /// Runs the drain timer only while something can arrive. Paused, locked or asleep,
+    /// the agent does not wake up at all.
+    func setActive(_ active: Bool) {
         queue.async { [self] in
-            guard timer == nil else { return }
+            guard active != (timer != nil) else { return }
+            guard active else {
+                timer?.cancel()
+                timer = nil
+                drain()
+                finalize()
+                return
+            }
+            buffer.discardAll()
+            reset(at: MonotonicClock.nanos())
+            breakContinuity(isBreak: false)
+            lastDrainDate = Date()
+            lastKeyDownsSeen = context.keyDownsSeen.load(ordering: .relaxed)
+            lastTapDisabledCount = context.tapDisabledCount.load(ordering: .relaxed)
             let t = DispatchSource.makeTimerSource(queue: queue)
             let interval = Config.drainInterval
             // Generous leeway so the system can coalesce wake-ups.
@@ -56,8 +75,6 @@ final class WindowAggregator: @unchecked Sendable {
             t.setEventHandler { [weak self] in self?.tick() }
             t.resume()
             timer = t
-            lastKeyDownsSeen = context.keyDownsSeen.load(ordering: .relaxed)
-            lastTapDisabledCount = context.tapDisabledCount.load(ordering: .relaxed)
         }
     }
 
@@ -123,27 +140,44 @@ final class WindowAggregator: @unchecked Sendable {
         }
     }
 
-    func droppedEvents() -> Int {
-        queue.sync { droppedTotal }
+    /// Counts for the status view, up to this moment; none while nothing is captured.
+    func snapshot() -> (live: LiveWindow?, dropped: Int) {
+        queue.sync {
+            guard timer != nil else { return (nil, droppedTotal) }
+            drain()
+            let age = Double(MonotonicClock.nanos() &- windowStart) / 1e9
+            let live = LiveWindow(
+                start: Date().addingTimeInterval(-age),
+                keystrokes: workContext.keystrokes,
+                pointerMoves: pointer.values.reduce(0) { $0 + $1.moveEvents },
+                clicks: pointer.values.reduce(0) { $0 + $1.clicks },
+                appSwitches: workContext.switches,
+                cameraSeconds: cameraSamples.reduce(0) { $0 + $1.duration })
+            return (live, droppedTotal)
+        }
     }
 
     // MARK: Queue-confined work
 
     private func tick() {
-        drain()
+        let events = drain()
         checkSecureInput()
         checkTapDisabled()
         lastDrainDate = Date()
-        // Checkpoint every drain (not every batch), so a crash overstates the
-        // restart gap by at most one drain interval.
-        RunMarker.checkpoint(lastDrainDate)
+        // With activity, checkpoint every drain, so a crash overstates the restart gap by
+        // at most one drain interval. Without, spare the disk.
+        if events > 0 || lastDrainDate.timeIntervalSince(lastCheckpoint) >= Self.idleCheckpoint {
+            RunMarker.checkpoint(lastDrainDate)
+            lastCheckpoint = lastDrainDate
+        }
         if MonotonicClock.nanos() &- windowStart >= windowLengthNanos {
             finalize()
         }
     }
 
-    private func drain() {
-        buffer.drain { event in
+    @discardableResult
+    private func drain() -> Int {
+        let events = buffer.drain { event in
             let t = Double(converter.nanos(event.timestamp)) / 1e9
             let key = WindowKey(device: event.device, app: event.appCategory)
             switch event.kind {
@@ -154,6 +188,9 @@ final class WindowAggregator: @unchecked Sendable {
                     workContext.input(at: t, isKeystroke: event.keyCategory != .modifier)
                     if event.keyCategory != .modifier { workContext.deliberateInput(at: t) }
                 }
+            case .deleteRepeat:
+                keyboard[key, default: KeyboardAccumulator()].add(kind: event.kind, category: event.keyCategory, time: t)
+                workContext.input(at: t, isKeystroke: false)
             default:
                 if event.kind != .primaryUp { workContext.input(at: t, isKeystroke: false) }
                 if event.kind == .primaryDown || event.kind == .secondaryDown || event.kind == .scroll {
@@ -166,6 +203,7 @@ final class WindowAggregator: @unchecked Sendable {
             }
         }
         droppedTotal += buffer.takeDropped()
+        return events
     }
 
     /// Secure input (password fields, stuck password managers) blocks every event tap.
@@ -176,8 +214,10 @@ final class WindowAggregator: @unchecked Sendable {
         lastKeyDownsSeen = seen
         guard context.capturing.load(ordering: .relaxed) else { return }
 
+        // Only key-downs since the last drain count. Otherwise the password typed to
+        // unlock the Mac would open a gap after every unlock.
         let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown)
-        let typedButUnseen = idle < Config.drainInterval && newKeyDowns == 0
+        let typedButUnseen = newKeyDowns == 0 && idle < Date().timeIntervalSince(lastDrainDate) - 1
         let blocked = IsSecureEventInputEnabled() || typedButUnseen
 
         if blocked {

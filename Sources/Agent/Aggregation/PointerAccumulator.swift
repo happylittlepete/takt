@@ -1,6 +1,6 @@
 import Foundation
 
-/// Running pointer statistics for one (window, device, app category).
+/// Running pointer statistics (trackpad or mouse) for one (window, device, app category).
 struct PointerAccumulator {
     static let continuousMoveGap = 0.1     // s; moves closer than this count as moving time
     static let segmentPause = 0.5          // s; a pause starts a new aiming segment
@@ -14,11 +14,13 @@ struct PointerAccumulator {
     static let restWindow = 0.3            // s before a click
     static let restMaxDisplacement = 3.0   // px net movement for "at rest"
     static let maxSegmentPoints = 512
+    static let hesitationGap = 0.1         // s; up to `segmentPause` = a short stop, longer = a new movement
+    static let minMovementPath = 80.0      // px; shorter movements are nudges
+    static let minimumMovements = 8
 
     private(set) var moveEvents = 0
     private var scrollEvents = 0
-    private var gestureEvents = 0
-    private var clicks = 0
+    private(set) var clicks = 0
     private var misclicks = 0
     private var distance = 0.0
     private var movingTime = 0.0
@@ -30,6 +32,15 @@ struct PointerAccumulator {
     private var efficiencies: [Double] = []
     private var lastClickTime: Double?
     private var pathSinceClick = 0.0
+
+    // Movements, whether or not they end in a click.
+    private var movementPath = 0.0
+    private var movementTime = 0.0
+    private var movementUsed = false       // a click or scroll came out of it
+    private var movements = 0
+    private var aimlessMovements = 0
+    private var movementSpeeds: [Double] = []
+    private var hesitations = 0
 
     // Target approach: positions of the current aiming segment.
     private var segmentPoints: [(t: Double, x: Double, y: Double, step: Double)] = []
@@ -54,9 +65,18 @@ struct PointerAccumulator {
             pathSinceClick += step
             if let last = lastMoveTime {
                 let gap = t - last
-                if gap >= 0, gap < Self.continuousMoveGap { movingTime += gap }
-                if gap > Self.segmentPause { startSegment(x: x - dx, y: y - dy, t: t) }
+                if gap >= 0, gap < Self.continuousMoveGap {
+                    movingTime += gap
+                    movementTime += gap
+                }
+                if gap > Self.segmentPause {
+                    closeMovement()
+                    startSegment(x: x - dx, y: y - dy, t: t)
+                } else if gap >= Self.hesitationGap, movementPath >= Self.minSegmentPath {
+                    hesitations += 1
+                }
             }
+            movementPath += step
             if segmentStart == nil { startSegment(x: x - dx, y: y - dy, t: t) }
             segmentPath += step
             if segmentPoints.count < Self.maxSegmentPoints { segmentPoints.append((t, x, y, step)) }
@@ -68,6 +88,7 @@ struct PointerAccumulator {
 
         case .primaryDown, .secondaryDown:
             clicks += 1
+            movementUsed = true
             if let start = segmentStart, segmentPath >= Self.minSegmentPath {
                 let straight = ((x - start.x) * (x - start.x) + (y - start.y) * (y - start.y)).squareRoot()
                 efficiencies.append(min(1, straight / segmentPath))
@@ -90,6 +111,7 @@ struct PointerAccumulator {
 
         case .scroll:
             scrollEvents += 1
+            movementUsed = true
             // Vertical scroll direction; tiny momentum jitter is ignored.
             let sign = dy > 0.5 ? 1 : (dy < -0.5 ? -1 : 0)
             if sign != 0 {
@@ -97,15 +119,13 @@ struct PointerAccumulator {
                 lastScrollSign = sign
             }
 
-        case .gesture:
-            gestureEvents += 1
-
-        case .primaryUp, .keyDown, .keyUp:
+        case .primaryUp, .keyDown, .keyUp, .deleteRepeat:
             break
         }
     }
 
     mutating func breakContinuity() {
+        closeMovement()
         lastMoveTime = nil
         lastVector = nil
         segmentStart = nil
@@ -114,6 +134,17 @@ struct PointerAccumulator {
         lastClickTime = nil
         pathSinceClick = 0
         lastScrollSign = 0
+    }
+
+    private mutating func closeMovement() {
+        if movementPath >= Self.minMovementPath {
+            movements += 1
+            if !movementUsed { aimlessMovements += 1 }
+            if movementTime > 0 { movementSpeeds.append(movementPath / movementTime) }
+        }
+        movementPath = 0
+        movementTime = 0
+        movementUsed = false
     }
 
     private mutating func startSegment(x: Double, y: Double, t: Double) {
@@ -169,7 +200,10 @@ struct PointerAccumulator {
     func makeWindow(start: Date, duration: TimeInterval, device: DeviceClass,
                     appCategory: AppCategory, duringCall: Bool) -> PointerWindow? {
         guard moveEvents >= Self.minimumMoveEvents else { return nil }
-        let pointerEvents = moveEvents + scrollEvents + gestureEvents
+        // The movement still open at the end of the window counts like the others.
+        var closed = self
+        closed.closeMovement()
+        let pointerEvents = moveEvents + scrollEvents
         var window = PointerWindow(
             id: UUID(),
             start: start,
@@ -182,7 +216,7 @@ struct PointerAccumulator {
             directionChangesPer1000Px: distance > 0 ? Double(directionChanges) / distance * 1000 : .nan,
             clicks: clicks,
             misclicks: misclicks,
-            scrollShare: pointerEvents > 0 ? Double(scrollEvents + gestureEvents) / Double(pointerEvents) : .nan,
+            scrollShare: pointerEvents > 0 ? Double(scrollEvents) / Double(pointerEvents) : .nan,
             duringCall: duringCall
         )
         if scrollEvents >= 20 { window.scrollReversalRate = Double(scrollReversals) / Double(scrollEvents) * 100 }
@@ -192,6 +226,15 @@ struct PointerAccumulator {
         }
         if braking.count >= 5 { window.brakingShare = RobustStats.median(braking) }
         if restJitter.count >= 5 { window.restJitterPx = RobustStats.median(restJitter) }
+        window.metrics = PointerWindow.currentMetrics
+        if distance > 0 { window.hesitationsPer1000Px = Double(hesitations) / distance * 1000 }
+        if closed.movements >= Self.minimumMovements {
+            window.aimlessShare = Double(closed.aimlessMovements) / Double(closed.movements)
+        }
+        if closed.movementSpeeds.count >= Self.minimumMovements {
+            let mean = RobustStats.mean(closed.movementSpeeds)
+            window.paceCV = mean > 0 ? RobustStats.standardDeviation(closed.movementSpeeds) / mean : nil
+        }
         return window
     }
 }

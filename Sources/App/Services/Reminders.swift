@@ -8,6 +8,7 @@ enum Reminders {
     static let morningCategory = "takt.morning"
     static let noonCategory = "takt.noon"
     static let checkCategory = "takt.check"
+    static let healthCategory = "takt.health"
 
     static let focusPrefix = "focus."
     static let actionUsual = "starter.usual"
@@ -111,6 +112,24 @@ enum Reminders {
         try? await UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: checkID, content: content, trigger: nil))
     }
+
+    /// Something Takt should measure is not being measured. A click opens Sensors & Privacy.
+    static func postWarning(id: String, title: String, body: String) async {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.categoryIdentifier = healthCategory
+        try? await UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: warningID(id), content: content, trigger: nil))
+    }
+
+    /// It works again: an old warning would only confuse.
+    static func withdrawWarnings(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids.map(warningID))
+    }
+
+    private static func warningID(_ id: String) -> String { "\(healthCategory).\(id)" }
 
     static func clearStarterQuestions() {
         let center = UNUserNotificationCenter.current()

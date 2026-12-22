@@ -21,7 +21,7 @@
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Takt samples head angle and gaze direction for short periods. Images stay in memory and are never saved.</string>
+	<string>Takt measures where your head and eyes point: at the screen or away from it. Images stay in memory, are discarded after analysis and are never stored.</string>
 	<key>TaktTeamID</key>
 	<string>$(DEVELOPMENT_TEAM)</string>
 	<key>XPCService</key>

@@ -1,12 +1,16 @@
 import Foundation
 
 /// Vision XPC service, embedded in the agent. Own sandbox, camera entitlement,
-/// no file access, no network. Returns only `CameraSample` metrics.
+/// no file access, no network. Returns only `CaptureReply` numbers.
 final class ServiceDelegate: NSObject, NSXPCListenerDelegate {
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
         connection.setCodeSigningRequirement(Config.codeSigningRequirement(for: Config.agentBundleID))
         connection.exportedInterface = NSXPCInterface(with: VisionServiceXPC.self)
-        connection.exportedObject = VisionService()
+        let service = VisionService()
+        connection.exportedObject = service
+        // Agent switched the camera off, quit or crashed: the camera must not run on.
+        connection.invalidationHandler = { service.cancel() }
+        connection.interruptionHandler = { service.cancel() }
         connection.resume()
         return true
     }
@@ -15,11 +19,13 @@ final class ServiceDelegate: NSObject, NSXPCListenerDelegate {
 final class VisionService: NSObject, VisionServiceXPC, @unchecked Sendable {
     private let analyzer = CameraAnalyzer()
 
-    func captureSample(seconds: Double, config: Data, reply: @escaping @Sendable (Data?) -> Void) {
+    func prepare(reply: @escaping @Sendable (Data) -> Void) {
+        analyzer.prepare { reply(XPCCoding.encode(CaptureReply(problem: $0))) }
+    }
+
+    func captureSample(seconds: Double, config: Data, reply: @escaping @Sendable (Data) -> Void) {
         let decoded = XPCCoding.decode(VisionConfig.self, from: config) ?? .neutral
-        analyzer.capture(seconds: seconds, config: decoded) { sample in
-            reply(sample.map { XPCCoding.encode($0) })
-        }
+        analyzer.capture(seconds: seconds, config: decoded) { reply(XPCCoding.encode($0)) }
     }
 
     func cancel() {

@@ -8,12 +8,13 @@ Things that only real use can answer. Builds, unit tests and the isolation check
 - **App Nap.** Does App Nap delay event delivery to the background agent? There is an opt-in switch: `defaults write io.github.happylittlepete.takt.agent disableAppNap -bool YES`.
 - **Secure input.** How often does another program's secure input mode cause gaps (password managers are the usual cause)?
 - **Device attribution.** Per-event attribution needs `com.apple.security.device.usb` and `.bluetooth` on the agent; without them `IOHIDManagerOpen` fails in the sandbox. Still to check with an external keyboard and a YubiKey plugged in.
-- **Agent restart.** After rebuilding, restart the agent so new XPC methods exist: `launchctl kickstart -k gui/$(id -u)/io.github.happylittlepete.takt.agent`.
+- **Agent restart.** After an update, Takt restarts an older agent by itself (`Config.agentProtocolVersion`). After rebuilding without raising that number, restart it by hand: `launchctl kickstart -k gui/$(id -u)/io.github.happylittlepete.takt.agent`.
 
-## Camera (Labs)
+## Camera
 
-- Eye tracking is not implemented, see the [roadmap](roadmap.md). Until then: do short samples of the head angle give stable metrics, compared with continuous capture?
-- Call-detection grace (10 s) and the external-display pause need an hour of camera test operation.
+- The gaze geometry is tested with synthetic faces and a few still photos, not yet with people at a desk. How often are the eyes readable with glasses, and in evening light?
+- Looking up and down is less precise than left and right, because the head pitch from Vision is noisy.
+- Call-detection grace (10 s) and the pauses need an hour of camera test operation.
 
 ## Does the signal mean anything?
 

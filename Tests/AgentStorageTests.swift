@@ -58,6 +58,44 @@ struct OutboxTests {
         #expect(outbox.pending().map(\.id) == batches.suffix(3).map(\.id))
     }
 
+    @Test func handsOverPageByPage() throws {
+        let (outbox, root) = try makeOutbox()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let batches = (1...5).map { batch(Double($0) * 1_000) }
+        batches.forEach(outbox.append)
+        #expect(outbox.pending(max: 2).map(\.id) == batches.prefix(2).map(\.id))
+        outbox.acknowledge(Set(batches.prefix(2).map(\.id)))
+        #expect(outbox.pending(max: 2).map(\.id) == batches[2..<4].map(\.id))
+    }
+
+    @Test func unreadableFileIsSetAsideAndDoesNotCount() throws {
+        let (outbox, root) = try makeOutbox()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let good = batch(2_000)
+        outbox.append(batch(1_000))
+        let dir = root.appending(path: "Outbox")
+        let first = try #require(try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).first)
+        try Data("damaged".utf8).write(to: first)
+        outbox.append(good)
+        #expect(outbox.pending().map(\.id) == [good.id])
+        #expect(outbox.count == 1)
+        outbox.removeAll()
+        #expect(try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).isEmpty)
+    }
+
+    @Test func failedWriteIsRepeatedNotLost() throws {
+        let (outbox, root) = try makeOutbox()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dir = root.appending(path: "Outbox")
+        try FileManager.default.removeItem(at: dir)          // the disk refuses
+        let a = batch(1_000), b = batch(2_000)
+        outbox.append(a)
+        #expect(outbox.count == 1)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        outbox.append(b)
+        #expect(outbox.pending().map(\.id) == [a.id, b.id])
+    }
+
     @Test func filesOnDiskAreSealed() throws {
         let (outbox, root) = try makeOutbox()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -11,6 +11,11 @@ final class LoginItemManager {
     private(set) var status: SMAppService.Status = .notRegistered
     private(set) var lastError: String?
 
+    /// You unregistered the agent. Takt then does not register it again on its own.
+    private(set) var isSwitchedOff = UserDefaults.standard.bool(forKey: "agentSwitchedOff") {
+        didSet { UserDefaults.standard.set(isSwitchedOff, forKey: "agentSwitchedOff") }
+    }
+
     var isEnabled: Bool { status == .enabled }
     var needsApproval: Bool { status == .requiresApproval }
 
@@ -19,6 +24,7 @@ final class LoginItemManager {
     }
 
     func register() {
+        isSwitchedOff = false
         do {
             try service.register()
             lastError = nil
@@ -29,6 +35,17 @@ final class LoginItemManager {
     }
 
     func unregister() async {
+        isSwitchedOff = true
+        await stop()
+    }
+
+    /// After an update the old agent keeps running until launchd starts it anew.
+    func restart() async {
+        await stop()
+        register()
+    }
+
+    private func stop() async {
         do {
             try await service.unregister()
             lastError = nil

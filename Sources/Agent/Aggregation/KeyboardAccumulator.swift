@@ -9,6 +9,10 @@ struct KeyboardAccumulator {
     static let minimumKeystrokes = 20
     static let minimumIntervals = 10
     static let longCorrection = 5
+    /// A correction this few keys after the last one: started, deleted, started again.
+    static let restartWithinKeys = 8
+    static let minimumCorrections = 5
+    static let maxCorrectionPause = 10.0       // s; longer is a break, not picking up again
 
     private(set) var keystrokes = 0
     private(set) var deletes = 0
@@ -20,6 +24,13 @@ struct KeyboardAccumulator {
     private var intraWordMs: [Double] = []
     private var deleteRuns: [Int] = []
     private var currentDeleteRun = 0
+    private var repeatedDeletes = 0
+    private var undos = 0
+    private var restarts = 0
+    private var correctionPausesMs: [Double] = []
+    private var lastDelete: Double?
+    /// Keys typed since the last correction; nil before the first one.
+    private var keysSinceCorrection: Int?
     private var bursts: [Int] = []
     private var currentBurst = 0
     private var lastKeyDown: Double?
@@ -35,12 +46,7 @@ struct KeyboardAccumulator {
             openDowns[category, default: []].append(t)
             guard category != .modifier else { return }
             keystrokes += 1
-            if category == .delete {
-                deletes += 1
-                currentDeleteRun += 1
-            } else if category != .shortcut {
-                closeDeleteRun()
-            }
+            trackCorrection(category, at: t)
             if let last = lastKeyDown {
                 let gap = t - last
                 if gap >= 0, gap < Self.sessionBreak { pausesMs.append(gap * 1000) }
@@ -56,6 +62,14 @@ struct KeyboardAccumulator {
             currentBurst += 1
             lastKeyDown = t
             lastCategory = category
+
+        case .deleteRepeat:
+            repeatedDeletes += 1
+            currentDeleteRun += 1
+            lastDelete = t
+            // The next pause starts when the key lets go, not when it went down.
+            lastKeyDown = t
+            lastCategory = .delete
 
         case .keyUp:
             var queue = openDowns[category] ?? []
@@ -82,7 +96,34 @@ struct KeyboardAccumulator {
         lastCategory = nil
         closeBurst()
         closeDeleteRun()
+        lastDelete = nil
+        keysSinceCorrection = nil
         openDowns.removeAll(keepingCapacity: true)
+    }
+
+    private mutating func trackCorrection(_ category: KeyCategory, at t: Double) {
+        switch category {
+        case .delete:
+            deletes += 1
+            if currentDeleteRun == 0, let keys = keysSinceCorrection, (1...Self.restartWithinKeys).contains(keys) {
+                restarts += 1
+            }
+            currentDeleteRun += 1
+            lastDelete = t
+        case .undo:
+            undos += 1
+        case .shortcut, .modifier:
+            break
+        case .character, .space, .enter, .navigation, .other:
+            if currentDeleteRun > 0 {
+                if category == .character, let last = lastDelete, t >= last, t - last < Self.maxCorrectionPause {
+                    correctionPausesMs.append((t - last) * 1000)
+                }
+                closeDeleteRun()
+                keysSinceCorrection = 0
+            }
+            keysSinceCorrection = keysSinceCorrection.map { $0 + 1 }
+        }
     }
 
     private mutating func closeBurst() {
@@ -139,6 +180,14 @@ struct KeyboardAccumulator {
         if !runs.isEmpty {
             window.correctionDepth = Double(runs.reduce(0, +)) / Double(runs.count)
             window.longCorrectionShare = Double(runs.filter { $0 >= Self.longCorrection }.count) / Double(runs.count)
+        }
+        let total = Double(keystrokes)
+        window.metrics = KeyboardWindow.currentMetrics
+        window.correctionLoad = Double(deletes + repeatedDeletes + undos) / (total + Double(repeatedDeletes))
+        window.restartRate = Double(restarts) / total * 100
+        window.undoRate = Double(undos) / total * 100
+        if correctionPausesMs.count >= Self.minimumCorrections {
+            window.correctionPauseMs = RobustStats.median(correctionPausesMs)
         }
         return window
     }

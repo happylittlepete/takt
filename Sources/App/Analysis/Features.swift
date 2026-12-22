@@ -19,9 +19,12 @@ struct FeatureGroup: Hashable, Codable, Sendable {
     var source: FeatureSource
     var device: DeviceClass?
     var app: AppCategory?
+    /// How it was measured, where that changes the values (camera with or without eyes).
+    var variant: String?
 
     var key: String {
         "\(source.rawValue)/\(device.map { String($0.rawValue) } ?? "-")/\(app.map { String($0.rawValue) } ?? "-")"
+            + (variant.map { "/\($0)" } ?? "")
     }
 }
 
@@ -29,6 +32,28 @@ struct FeatureRow: Sendable {
     var time: Date              // window midpoint
     var group: FeatureGroup
     var values: [String: Double]
+    /// How much input is behind the row. Within one slot, 900 keystrokes in one app
+    /// say more than 30 in another. Only compared among rows of the same source.
+    var evidence = 1.0
+}
+
+/// What a signal is about. Many signals measure nearly the same thing (five of them
+/// typing rhythm), so Drift averages within a family first and then across families.
+/// That way corrections and the touchpad each have a voice as loud as rhythm.
+enum FeatureFamily: String, Sendable, CaseIterable, Codable {
+    case rhythm, pauses, corrections, aim, unrest, switching, attention
+
+    var label: String {
+        switch self {
+        case .rhythm: "Typing rhythm"
+        case .pauses: "Typing pauses"
+        case .corrections: "Corrections"
+        case .aim: "Pointer aim"
+        case .unrest: "Pointer unrest"
+        case .switching: "Switching"
+        case .attention: "Looking away"
+        }
+    }
 }
 
 // MARK: - Catalog
@@ -89,8 +114,23 @@ enum FeatureCatalog {
         .init(key: "kb.deleteRate", source: .keyboard, label: "Delete rate", unit: "%",
               explanation: "Share of keystrokes that are deletes.",
               direction: .higherIsWorse, role: .index),
+        .init(key: "kb.correctionLoad", source: .keyboard, label: "Taking back", unit: "%",
+              explanation: "Share of typing spent on taking something back: deletes, a held delete key and undo together.",
+              direction: .higherIsWorse, role: .index),
         .init(key: "kb.correctionDepth", source: .keyboard, label: "Correction depth", unit: "keys",
               explanation: "Average length of a run of deletes: a quick typo fix or starting the sentence again.",
+              direction: .higherIsWorse, role: .index),
+        .init(key: "kb.longCorrections", source: .keyboard, label: "Long corrections", unit: "%",
+              explanation: "Share of corrections that remove 5 characters or more.",
+              direction: .higherIsWorse, role: .index),
+        .init(key: "kb.restarts", source: .keyboard, label: "Restarts", unit: "/100 keys",
+              explanation: "Deleting again within 8 keys of the last correction: write, delete, write, delete.",
+              direction: .higherIsWorse, role: .index),
+        .init(key: "kb.undoRate", source: .keyboard, label: "Undo", unit: "/100 keys",
+              explanation: "How often you press Command-Z.",
+              direction: .higherIsWorse, role: .index),
+        .init(key: "kb.correctionPause", source: .keyboard, label: "Pause after a correction", unit: "ms",
+              explanation: "Time from the last delete to the next letter: finding the thread again.",
               direction: .higherIsWorse, role: .index),
         .init(key: "kb.burstLength", source: .keyboard, label: "Burst length", unit: "keys",
               explanation: "Keystrokes between two pauses of 2 s or more.",
@@ -130,6 +170,15 @@ enum FeatureCatalog {
         .init(key: "pt.directionChanges", source: .pointer, label: "Direction changes", unit: "/1000 px",
               explanation: "How often the pointer reverses direction.",
               direction: .higherIsWorse, role: .index),
+        .init(key: "pt.aimless", source: .pointer, label: "Movement without a goal", unit: "%",
+              explanation: "Share of touchpad or mouse movements that end in neither a click nor a scroll.",
+              direction: .higherIsWorse, role: .index),
+        .init(key: "pt.hesitations", source: .pointer, label: "Stops on the way", unit: "/1000 px",
+              explanation: "Short stops of 0.1 to 0.5 s in the middle of a movement.",
+              direction: .higherIsWorse, role: .index),
+        .init(key: "pt.paceSpread", source: .pointer, label: "Uneven pace", unit: "",
+              explanation: "How much the speed differs from one movement to the next. The pointer's counterpart of typing rhythm.",
+              direction: .higherIsWorse, role: .index),
         .init(key: "pt.misclickRate", source: .pointer, label: "Misclicks", unit: "%",
               explanation: "Quick corrective clicks after a small movement.",
               direction: .higherIsWorse, role: .index),
@@ -137,7 +186,7 @@ enum FeatureCatalog {
               explanation: "Scrolling back and forth: searching and re-reading.",
               direction: .higherIsWorse, role: .index),
         .init(key: "pt.scrollShare", source: .pointer, label: "Scroll share", unit: "%",
-              explanation: "Share of scroll and gesture events.",
+              explanation: "Share of scrolling in all pointer activity. The page coasting on after a flick does not count.",
               direction: .either, role: .index),
         .init(key: "pt.speed", source: .pointer, label: "Pointer tempo", unit: "px/s",
               explanation: "Speed while moving. Tempo is kept out of Drift.",
@@ -145,16 +194,25 @@ enum FeatureCatalog {
 
         // Camera
         .init(key: "cam.lookAwayShare", source: .camera, label: "Looking away (share)", unit: "%",
-              explanation: "Share of the time at the desk with your head turned away from the screen.",
+              explanation: "Share of the time at the desk with your head or eyes turned away from the screen.",
               direction: .higherIsWorse, role: .index),
         .init(key: "cam.lookAwayRate", source: .camera, label: "Looking away per minute", unit: "/min",
-              explanation: "How often you turn your head away from the screen.",
+              explanation: "How often you look away from the screen.",
               direction: .higherIsWorse, role: .index),
         .init(key: "cam.lookAwayDuration", source: .camera, label: "Length of a look away", unit: "s",
               explanation: "Average length of a look away.",
               direction: .higherIsWorse, role: .index),
         .init(key: "cam.returnTime", source: .camera, label: "Return time", unit: "s",
               explanation: "Median over looks away longer than 1 s: how quickly you turn back.",
+              direction: .higherIsWorse, role: .index),
+        .init(key: "cam.lookDown", source: .camera, label: "Looking down", unit: "%",
+              explanation: "Share of the time at the desk spent looking below the screen for 1.5 s or longer: phone, notes, hands.",
+              direction: .higherIsWorse, role: .index),
+        .init(key: "cam.gazeSpread", source: .camera, label: "Eye movement on the screen", unit: "°",
+              explanation: "How far your eyes wander while they are on the screen. Never where they are.",
+              direction: .either, role: .index),
+        .init(key: "cam.eyesClosed", source: .camera, label: "Eyes closed", unit: "%",
+              explanation: "Share of the time at the desk with the eyes closed for more than half a second.",
               direction: .higherIsWorse, role: .index),
         .init(key: "cam.headUnrest", source: .camera, label: "Head movement", unit: "°",
               explanation: "Spread of the head angles.",
@@ -169,7 +227,7 @@ enum FeatureCatalog {
               explanation: "Face width in the image: larger means closer. Posture, kept out of Drift.",
               direction: .either, role: .covariate),
         .init(key: "cam.lean", source: .camera, label: "Leaning in", unit: "°",
-              explanation: "Head tilt relative to your saved sitting position.",
+              explanation: "Head tilt relative to your calibrated sitting position.",
               direction: .either, role: .covariate),
 
         // Work context
@@ -198,6 +256,27 @@ enum FeatureCatalog {
               explanation: "Stretches of typing with at least 20 keystrokes, per hour. Kept out of Drift.",
               direction: .either, role: .covariate),
     ]
+
+    /// Raised when a feature changes its meaning; an older baseline is rebuilt then.
+    static let version = 2
+
+    static func family(_ key: String) -> FeatureFamily? { families[key] }
+
+    private static let families: [String: FeatureFamily] = {
+        let members: [FeatureFamily: [String]] = [
+            .rhythm: ["kb.ikiCV", "kb.ikiTail", "kb.ikiMAD", "kb.preWordPause", "kb.holdSpread"],
+            .pauses: ["kb.pauseIQR", "kb.pauseP90", "kb.longPauseShare", "kb.burstLength"],
+            .corrections: ["kb.correctionLoad", "kb.deleteRate", "kb.correctionDepth", "kb.longCorrections",
+                           "kb.restarts", "kb.undoRate", "kb.correctionPause"],
+            .aim: ["pt.efficiency", "pt.overshoot", "pt.submovements", "pt.braking", "pt.misclickRate"],
+            .unrest: ["pt.restJitter", "pt.directionChanges", "pt.hesitations", "pt.aimless", "pt.paceSpread",
+                      "pt.scrollReversals", "pt.scrollShare"],
+            .switching: ["ctx.appSwitchRate", "ctx.dwell", "ctx.idleLapseRate", "ctx.resumeTail"],
+            .attention: ["cam.lookAwayShare", "cam.lookAwayRate", "cam.lookAwayDuration", "cam.returnTime",
+                         "cam.lookDown", "cam.gazeSpread", "cam.headUnrest", "cam.blinkRate", "cam.eyesClosed"],
+        ]
+        return Dictionary(uniqueKeysWithValues: members.flatMap { family, keys in keys.map { ($0, family) } })
+    }()
 
     static let byKey: [String: FeatureInfo] = Dictionary(uniqueKeysWithValues: all.map { ($0.key, $0) })
 
@@ -234,11 +313,19 @@ enum FeatureExtractor {
             values["kb.ikiTail"] = w.ikiTailRatio
             values["kb.preWordPause"] = w.preWordPauseMs
             values["kb.intraWordPause"] = w.intraWordPauseMs
-            values["kb.correctionDepth"] = w.correctionDepth
+            // Older windows missed held deletes, so their run lengths are not comparable.
+            if (w.metrics ?? 1) >= 2 {
+                values["kb.correctionDepth"] = w.correctionDepth
+                values["kb.longCorrections"] = w.longCorrectionShare
+                values["kb.correctionLoad"] = w.correctionLoad
+                values["kb.restarts"] = w.restartRate
+                values["kb.undoRate"] = w.undoRate
+                values["kb.correctionPause"] = w.correctionPauseMs
+            }
             rows.append(FeatureRow(
                 time: w.start.addingTimeInterval(w.duration / 2),
                 group: FeatureGroup(source: .keyboard, device: w.device, app: w.appCategory),
-                values: finite(values)))
+                values: finite(values), evidence: Double(max(1, w.keystrokes))))
         }
 
         for w in pointer where !w.duringCall {
@@ -247,9 +334,15 @@ enum FeatureExtractor {
                 "pt.efficiency": w.pathEfficiency,
                 "pt.directionChanges": w.directionChangesPer1000Px,
                 "pt.misclickRate": w.clicks > 0 ? Double(w.misclicks) / Double(w.clicks) : nil,
-                "pt.scrollShare": w.scrollShare,
             ]
-            values["pt.scrollReversals"] = w.scrollReversalRate
+            // Older windows counted the page coasting on after a flick as scrolling.
+            if (w.metrics ?? 1) >= 2 {
+                values["pt.scrollShare"] = w.scrollShare
+                values["pt.scrollReversals"] = w.scrollReversalRate
+                values["pt.aimless"] = w.aimlessShare
+                values["pt.hesitations"] = w.hesitationsPer1000Px
+                values["pt.paceSpread"] = w.paceCV
+            }
             values["pt.overshoot"] = w.overshootShare
             values["pt.submovements"] = w.submovementsMedian
             values["pt.braking"] = w.brakingShare
@@ -257,7 +350,7 @@ enum FeatureExtractor {
             rows.append(FeatureRow(
                 time: w.start.addingTimeInterval(w.duration / 2),
                 group: FeatureGroup(source: .pointer, device: w.device, app: w.appCategory),
-                values: finite(values)))
+                values: finite(values), evidence: Double(max(1, w.moveEvents))))
         }
 
         for w in camera where w.coverage >= minimumCameraCoverage {
@@ -273,9 +366,15 @@ enum FeatureExtractor {
             values["cam.absence"] = w.absenceShare ?? w.noFaceShare
             values["cam.faceSize"] = w.faceSizeMedian
             values["cam.lean"] = w.relativePitchDeg
+            values["cam.lookDown"] = w.lookDownShare
+            values["cam.gazeSpread"] = w.gazeSpreadDeg
+            values["cam.eyesClosed"] = w.eyesClosedShare
+            // With eyes, many more looks away are seen than with the head alone:
+            // two different yardsticks, so two groups.
+            let withEyes = (w.eyesUsedShare ?? 0) >= 0.5
             rows.append(FeatureRow(
                 time: w.start.addingTimeInterval(w.duration / 2),
-                group: FeatureGroup(source: .camera, device: nil, app: nil),
+                group: FeatureGroup(source: .camera, device: nil, app: nil, variant: withEyes ? "eyes" : nil),
                 values: finite(values)))
         }
 

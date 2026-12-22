@@ -39,6 +39,19 @@ struct WindowAggregatorTests {
         }
     }
 
+    @Test func pausingHandsOverTheWindowAndStopsCounting() throws {
+        let (aggregator, buffer, collected) = make()
+        aggregator.setActive(true)
+        _ = aggregator.snapshot()                    // waits for the switch
+        type(40, into: buffer)
+        #expect(aggregator.snapshot().live?.keystrokes == 40)
+        aggregator.setActive(false)
+        #expect(aggregator.snapshot().live == nil)
+        #expect(try #require(collected.batches.first).keyboard.first?.keystrokes == 40)
+        aggregator.flushSync()
+        #expect(collected.batches.count == 1)
+    }
+
     @Test func idleWindowEmitsNothing() {
         let (aggregator, _, collected) = make()
         aggregator.flushSync()

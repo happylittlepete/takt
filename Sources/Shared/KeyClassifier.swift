@@ -3,8 +3,12 @@ import CoreGraphics
 /// Reduces a key code to a category. The key code enters this function and does
 /// not leave it: callers pass it straight from the event and keep only the result.
 enum KeyClassifier {
+    /// Position of Z on a US keyboard. On a German one Z sits elsewhere, so the agent
+    /// passes the position for the current layout (`KeyboardLayout`).
+    static let ansiZ: Int64 = 6
+
     @inline(__always)
-    static func category(keyCode: Int64, flags: CGEventFlags) -> KeyCategory {
+    static func category(keyCode: Int64, flags: CGEventFlags, undoKeyCode: Int64 = ansiZ) -> KeyCategory {
         switch keyCode {
         case 49:
             return .space
@@ -21,6 +25,10 @@ enum KeyClassifier {
              64, 79, 80, 90:
             return .other
         default:
+            if keyCode == undoKeyCode, flags.contains(.maskCommand),
+               flags.isDisjoint(with: [.maskShift, .maskControl, .maskAlternate]) {
+                return .undo
+            }
             if flags.contains(.maskCommand) || flags.contains(.maskControl) {
                 return .shortcut
             }

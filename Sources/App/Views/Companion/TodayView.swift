@@ -30,6 +30,13 @@ struct TodayView: View {
                 }
             }
 
+            if !model.isQuietRun, let point = model.todayPoints.last, point.families?.isEmpty == false {
+                GroupBox("What Drift is made of, \(point.time.formatted(date: .omitted, time: .shortened))") {
+                    DriftParts(point: point)
+                        .padding(6)
+                }
+            }
+
             if !model.todaySelfReports.isEmpty || !model.todayReactionTests.isEmpty {
                 GroupBox("Check-ins and reaction checks") {
                     SelfReportStrip(reports: model.todaySelfReports, tests: model.todayReactionTests)
@@ -65,6 +72,35 @@ struct TodayView: View {
     }
 }
 
+/// The latest window, split into its families: how far each is from your beat.
+struct DriftParts: View {
+    let point: IndexPoint
+
+    var body: some View {
+        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
+            ForEach(FeatureFamily.allCases.filter { point.families?[$0] != nil }, id: \.self) { family in
+                let value = point.families?[family] ?? 0
+                GridRow {
+                    Text(family.label).font(.callout)
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(.quaternary)
+                            Capsule().fill(.beat).frame(width: max(4, geo.size.width * min(1, value / DriftIndex.zCap)))
+                        }
+                    }
+                    .frame(height: 6)
+                    Text(value.fmt()).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                }
+            }
+            GridRow {
+                Text("0 = on your beat. Every part counts equally until your check-ins say otherwise.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .gridCellColumns(3)
+            }
+        }
+    }
+}
+
 struct TodayIndexChart: View {
     let points: [IndexPoint]
     let gaps: [Gap]
@@ -82,6 +118,7 @@ struct TodayIndexChart: View {
             EmptyHint(title: "No windows yet today", systemImage: "clock",
                       text: "Windows close every 15 minutes. Entries from the menu bar show up here right away.")
         } else {
+            VStack(alignment: .leading, spacing: 8) {
             Chart {
                 if let effect {
                     RectangleMark(xStart: .value("from", effect.onset), xEnd: .value("to", effect.end))
@@ -133,6 +170,7 @@ struct TodayIndexChart: View {
             }
             Text("Light band: on-beat range · tinted area: estimated steady window · grey hatching: gaps (never counted as inactivity)")
                 .font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 }

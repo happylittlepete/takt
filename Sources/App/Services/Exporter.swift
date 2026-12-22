@@ -38,10 +38,12 @@ enum Exporter {
         let to = points.map(\.time).max() ?? Date()
         var lines = [
             "# Takt Drift, \(from.formatted(day)) to \(to.formatted(day)), scored against your beat as of export",
-            "time,drift,sources",
+            "time,drift,sources," + FeatureFamily.allCases.map(\.rawValue).joined(separator: ","),
         ]
         for point in points {
-            lines.append("\(formatter.string(from: point.time)),\(point.value),\(point.sources)")
+            let families = FeatureFamily.allCases.map { point.families?[$0].map { "\($0)" } ?? "" }
+            lines.append(([formatter.string(from: point.time), "\(point.value)", "\(point.sources)"] + families)
+                .joined(separator: ","))
         }
         save(Data(lines.joined(separator: "\n").utf8),
              suggestedName: "takt-drift-\(from.formatted(day))-to-\(to.formatted(day)).csv",
@@ -59,6 +61,10 @@ enum Exporter {
         panel.canCreateDirectories = true
         NSApp.activate()
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        try? data.write(to: url, options: .atomic)
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            NSAlert(error: error).runModal()
+        }
     }
 }

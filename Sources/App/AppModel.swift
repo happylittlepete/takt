@@ -11,6 +11,7 @@ struct AnalysisSnapshot: Sendable {
     var signals: [SignalSeries]
     var effect: EffectWindowEstimate
     var tracking: TrackingCheck
+    var cameraCheck: CameraCheck
     var curve: DailyCurve
     var context: [ContextWindow]
     var camera: [CameraWindow]
@@ -21,6 +22,7 @@ struct AnalysisSnapshot: Sendable {
         effect: EffectWindowEstimate(onset: nil, end: nil, days: 0),
         tracking: TrackingCheck(verdict: .unclear, correlation: nil, pairs: 0, days: 0,
                                 checkInsNeeded: TrackingVerdict.minimumPairs, daysNeeded: TrackingVerdict.minimumDays),
+        cameraCheck: .collecting,
         curve: .empty, context: [], camera: [], computedAt: .distantPast)
 }
 
@@ -42,6 +44,7 @@ final class AppModel {
 
     let agent = AgentClient()
     let loginItem = LoginItemManager()
+    let calibration = CalibrationController()
     /// `Takt --demo`: a simulated month in a throwaway database. No agent, no
     /// reminders, nothing written to the real database. Used for screenshots.
     let isDemo = CommandLine.arguments.contains("--demo")
@@ -96,17 +99,19 @@ final class AppModel {
     var weeklyReviewEnabled: Bool { didSet { save(weeklyReviewEnabled, "weeklyReviewEnabled") } }
     /// Offer a 1-minute reaction check right after a starter and after "Feeling it fade".
     var offerReactionChecks: Bool { didSet { save(offerReactionChecks, "offerReactionChecks") } }
-    /// Labs: show camera controls outside Sensors & Privacy.
-    var labsCameraVisible: Bool { didSet { save(labsCameraVisible, "labsCameraVisible") } }
+    /// A notification when the camera cannot follow you, or nothing is measured at all.
+    var warningsEnabled: Bool { didSet { save(warningsEnabled, "warningsEnabled") } }
+    /// The second menu bar icon, with the health check behind it.
+    var showSquirrel: Bool { didSet { save(showSquirrel, "showSquirrel") } }
 
-    static let analysisLookbackDays = 60.0
+    nonisolated static let analysisLookbackDays = 60.0
     static let quietRunDays = 28
     /// No second reaction-check offer within this time.
     static let checkOfferSpacing: TimeInterval = 2 * 3600
     static let syncInterval: TimeInterval = 15 * 60
     static let checkInterval: TimeInterval = 5 * 60
-    /// Long enough for launchd to start the agent on demand.
-    static let healthTimeout: Duration = .seconds(5)
+    /// With nothing new, results are recomputed at most this often (the lookback moves on).
+    static let analysisMaxAge: TimeInterval = 3600
 
     private var syncTimer: Timer?
     private var checkTimer: Timer?
@@ -128,7 +133,10 @@ final class AppModel {
         revealCurves = d.bool(forKey: "revealCurves")
         weeklyReviewEnabled = d.object(forKey: "weeklyReviewEnabled") as? Bool ?? true
         offerReactionChecks = d.object(forKey: "offerReactionChecks") as? Bool ?? true
-        labsCameraVisible = d.bool(forKey: "labsCameraVisible")
+        warningsEnabled = d.object(forKey: "warningsEnabled") as? Bool ?? true
+        warnings = d.data(forKey: "healthWarnings")
+            .flatMap { try? JSONDecoder().decode(HealthWarnings.self, from: $0) } ?? HealthWarnings()
+        showSquirrel = d.object(forKey: "showSquirrel") as? Bool ?? true
     }
 
     private static func storedStarters(_ d: UserDefaults) -> [StarterPreset] {
@@ -147,14 +155,27 @@ final class AppModel {
     func start() {
         if isDemo {
             openDemoDatabase()
+            status = Self.demoStatus
+            agentReachable = true
             Task { await sync() }
             return
         }
         openDatabase()
         loginItem.refresh()
         // Before the welcome window is done, Takt registers and asks for nothing.
-        if onboardingDone, loginItem.status == .notRegistered || loginItem.status == .notFound {
+        // It also leaves the agent alone if you unregistered it.
+        if onboardingDone, !loginItem.isSwitchedOff,
+           loginItem.status == .notRegistered || loginItem.status == .notFound {
             loginItem.register()
+        }
+        agent.onStatus = { [weak self] status in self?.apply(status) }
+        agent.onInterruption = { [weak self] in
+            self?.agentReachable = false
+            Task {
+                // launchd needs a moment; the call starts the agent again.
+                try? await Task.sleep(for: .seconds(2))
+                await self?.refreshStatus()
+            }
         }
 
         syncTimer = repeating(Self.syncInterval, tolerance: 5 * 60) { await AppModel.shared.sync() }
@@ -231,7 +252,7 @@ final class AppModel {
                 id: UUID(), created: now,
                 keyboard: data.keyboard.filter { done($0.start, $0.duration) },
                 pointer: data.pointer.filter { done($0.start, $0.duration) },
-                camera: [],
+                camera: data.camera.filter { done($0.start, $0.duration) },
                 gaps: data.gaps.filter { $0.end <= now },
                 activity: data.context.filter { done($0.start, $0.duration) }))
             for e in data.events where e.time <= now { try db.insert(e, id: e.id, time: e.time, into: .event) }
@@ -248,41 +269,82 @@ final class AppModel {
 
     // MARK: Agent sync and control
 
-    /// Pull finished windows from the agent, store them, then acknowledge.
-    func sync() async {
-        if isDemo {
-            reloadEntries()
-            recomputeAnalysis()
-            return
-        }
-        importInbox()
-        let status = await agent.status()
-        self.status = status
-        agentReachable = status != nil
-        loginItem.refresh()
-        guard status != nil, let database else {
-            reloadEntries()
-            recomputeAnalysis()
-            return
-        }
+    private var syncTask: Task<Void, Never>?
 
-        let batches = await agent.pendingBatches()
-        var stored: [UUID] = []
-        for batch in batches {
-            do {
-                try database.store(batch)
-                stored.append(batch.id)
-            } catch {
-                errorMessage = "Saving failed: \(error.localizedDescription)"
-                break
-            }
+    /// Pull finished windows from the agent, store them, then acknowledge. Calls that
+    /// arrive while one is running (timer, menu, window) wait for that one.
+    func sync() async {
+        if let running = syncTask { return await running.value }
+        let task = Task { await performSync() }
+        syncTask = task
+        await task.value
+        syncTask = nil
+    }
+
+    private func performSync() async {
+        guard !isDemo else { return refreshResults(changed: false) }
+        importInbox()
+        loginItem.refresh()
+        guard let status = await agent.status() else {
+            agentReachable = false
+            self.status = nil
+            return refreshResults(changed: false)
         }
-        if !stored.isEmpty { await agent.acknowledge(stored) }
+        apply(status)
+        await restartOutdatedAgent()
+        guard let database else { return refreshResults(changed: false) }
+
+        var changed = false
+        // Page by page. Stops when a page is empty or saving fails, so it cannot run on.
+        while true {
+            let batches = await agent.pendingBatches()
+            var stored: [UUID] = []
+            for batch in batches {
+                do {
+                    try database.store(batch)
+                    stored.append(batch.id)
+                } catch {
+                    errorMessage = "Saving failed: \(error.localizedDescription)"
+                    break
+                }
+            }
+            guard !stored.isEmpty else { break }
+            changed = true
+            await agent.acknowledge(stored)
+            if stored.count < batches.count { break }
+        }
         lastSync = Date()
-        self.status = await agent.status()
+        await refreshStatus()
         unsavedWindows = self.status?.pendingBatches ?? 0
+        refreshResults(changed: changed)
+    }
+
+    /// Opening the menu must not decrypt two months of windows again for nothing.
+    private func refreshResults(changed: Bool) {
+        let age = Date().timeIntervalSince(analysis.computedAt)
+        guard changed || age > Self.analysisMaxAge || !Calendar.current.isDateInToday(analysis.computedAt) else { return }
         reloadEntries()
         recomputeAnalysis()
+    }
+
+    private var agentRestarted = false
+
+    /// After an update, once per launch.
+    private func restartOutdatedAgent() async {
+        guard !agentRestarted, loginItem.isEnabled, let status,
+              (status.protocolVersion ?? 1) != Config.agentProtocolVersion else { return }
+        await restartAgent()
+    }
+
+    func restartAgent() async {
+        agentRestarted = true
+        await loginItem.restart()
+        await refreshStatus()
+    }
+
+    private func apply(_ status: AgentStatus) {
+        self.status = status
+        agentReachable = true
     }
 
     // MARK: Health check
@@ -292,9 +354,24 @@ final class AppModel {
             return HealthCheck(items: [.init(title: "Demo", state: .ok, detail: "A simulated month, no sensor agent.")])
         }
         return HealthCheck.evaluate(.init(
-            onboardingDone: onboardingDone, agentRegistered: loginItem.isEnabled, agentReachable: agentReachable,
+            onboardingDone: onboardingDone, agentRegistered: loginItem.isEnabled,
+            agentSwitchedOff: loginItem.isSwitchedOff, agentReachable: agentReachable,
             status: status, databaseOpen: database != nil, unsavedWindows: unsavedWindows,
             lastWindow: storage?.newestWindow, notificationsAllowed: notificationsAllowed))
+    }
+
+    private var warnings: HealthWarnings
+
+    /// One notification per cause and day, and only once it has lasted.
+    private func warnIfNeeded() async {
+        guard warningsEnabled, onboardingDone, !isDemo, notificationsAllowed == true else { return }
+        let (post, withdraw) = warnings.update(health.items, now: Date())
+        Reminders.withdrawWarnings(withdraw)
+        if let data = try? JSONEncoder().encode(warnings) { save(data, "healthWarnings") }
+        for item in post {
+            guard let alert = item.alert else { continue }
+            await Reminders.postWarning(id: alert.id, title: alert.title, body: item.detail)
+        }
     }
 
     /// Runs when the squirrel is clicked: ask the agent, fetch and save what is waiting.
@@ -305,37 +382,74 @@ final class AppModel {
         if !isDemo {
             loginItem.refresh()
             notificationsAllowed = await Reminders.allowed()
-            // A hung agent never replies, so do not wait for it in `sync`.
-            guard await agent.status(timeout: Self.healthTimeout) != nil else {
-                agentReachable = false
-                healthCheckedAt = Date()
-                return
-            }
         }
         await sync()
         healthCheckedAt = Date()
     }
 
+    /// The button next to a health line.
+    func fix(_ fix: HealthCheck.Fix) {
+        switch fix {
+        case .openWelcome: NotificationCenter.default.post(name: .taktOpen, object: "welcome")
+        case .registerAgent:
+            loginItem.register()
+            if loginItem.needsApproval { loginItem.openSystemSettings() }
+        case .openLoginItems: loginItem.openSystemSettings()
+        case .requestInputMonitoring: Task { await requestInputMonitoring() }
+        case .resume: Task { await setPaused(false) }
+        case .openSensors: NotificationCenter.default.post(name: .taktOpen, object: "sensors")
+        case .openNotifications: SystemSettingsLinks.openNotifications()
+        case .restartAgent: Task { await restartAgent() }
+        case .openCamera: SystemSettingsLinks.openCamera()
+        case .calibrate: calibration.start(model: self)
+        }
+    }
+
+    func dismissError() { errorMessage = nil }
+
     func refreshStatus() async {
-        status = await agent.status()
-        agentReachable = status != nil
+        guard !isDemo else { return }
+        let answer = await agent.status()
+        status = answer
+        agentReachable = answer != nil
+    }
+
+    /// Runs one command and shows its effect. In demo mode only the shown status changes.
+    private func command(_ demo: (inout AgentStatus) -> Void, _ send: () async -> Void) async {
+        if isDemo {
+            if var simulated = status { demo(&simulated); status = simulated }
+            return
+        }
+        await send()
+        await refreshStatus()
     }
 
     func setPaused(_ paused: Bool, until: Date? = nil) async {
-        await agent.setPause(paused, until: until)
-        await refreshStatus()
+        await command({
+            $0.state = paused ? .paused : .recording
+            $0.pausedUntil = until
+            $0.since = Date()
+            $0.live = paused ? nil : Self.demoStatus.live
+        }) { await agent.setPause(paused, until: until) }
     }
 
+    /// The one camera switch. Off takes effect at once, in the middle of a measurement too.
     func setCameraEnabled(_ enabled: Bool) async {
-        await agent.setCameraEnabled(enabled)
-        await refreshStatus()
+        await command({
+            var config = $0.camera ?? .default
+            config.mode = enabled ? .sampling : .off
+            $0.camera = config
+            $0.cameraPauseReason = enabled ? nil : .off
+        }) { await agent.setCameraEnabled(enabled) }
     }
 
     var cameraConfig: CameraConfig { status?.camera ?? .default }
 
     func setCameraConfig(_ config: CameraConfig) async {
-        await agent.setCameraConfig(config)
-        await refreshStatus()
+        await command({
+            $0.camera = config
+            $0.cameraPauseReason = config.isOn ? nil : .off
+        }) { await agent.setCameraConfig(config) }
     }
 
     func startWorkBlock(hours: Double) async {
@@ -353,17 +467,32 @@ final class AppModel {
     var sensors: SensorSettings { status?.sensors ?? .all }
 
     func setSensors(_ settings: SensorSettings) async {
-        await agent.setSensors(settings)
-        await refreshStatus()
+        await command({ $0.sensors = settings }) { await agent.setSensors(settings) }
     }
 
-    func cameraPreview() async -> CameraPreview? {
-        await agent.cameraPreview()
+    func cameraPreview(seconds: Double) async -> CameraPreview? {
+        isDemo ? nil : await agent.cameraPreview(seconds: seconds)
+    }
+
+    private static var demoStatus: AgentStatus {
+        AgentStatus(
+            state: .recording, since: Date().addingTimeInterval(-2.4 * 3600), pendingBatches: 0,
+            inputPermission: true, cameraEnabled: true, cameraSampling: false, droppedEvents: 0,
+            camera: CameraConfig(mode: .sampling, sampleSeconds: 120, periodSeconds: 600, schedule: .workdays),
+            lastCameraMeasurement: CameraMeasurement(time: Date().addingTimeInterval(-240), duration: 120, faceShare: 0.97,
+                                                     withEyes: true),
+            sensors: .all,
+            devices: DeviceInfo(keyboard: .builtIn, pointer: .builtIn, externalDisplay: false, perEventAttribution: true),
+            live: LiveWindow(start: Date().addingTimeInterval(-500), keystrokes: 412, pointerMoves: 1840, clicks: 38,
+                             appSwitches: 9, cameraSeconds: 120),
+            protocolVersion: Config.agentProtocolVersion)
     }
 
     func requestInputMonitoring() async {
         _ = await agent.requestInputMonitoringAccess()
         await refreshStatus()
+        // macOS asks only once. After a "no", the switch is in System Settings.
+        if agentReachable, status?.inputPermission == false { SystemSettingsLinks.openInputMonitoring() }
     }
 
     // MARK: Entries
@@ -418,15 +547,24 @@ final class AppModel {
     }
 
     private func store(_ event: LogEvent) {
+        saving { try $0.upsert(event, id: event.id, time: event.time, into: .event) }
+    }
+
+    /// An entry that did not make it into the database must not look saved.
+    private func saving(_ work: (Database) throws -> Void) {
+        guard let database else {
+            errorMessage = "Not saved: the database is not open."
+            return
+        }
         do {
-            try database?.upsert(event, id: event.id, time: event.time, into: .event)
+            try work(database)
         } catch {
             errorMessage = "Could not save the entry: \(error.localizedDescription)"
         }
     }
 
     func deleteEvent(_ event: LogEvent) {
-        try? database?.delete(id: event.id, from: .event)
+        saving { try $0.delete(id: event.id, from: .event) }
         entriesChanged()
     }
 
@@ -438,22 +576,22 @@ final class AppModel {
     }
 
     func saveSelfReport(_ report: SelfReport) {
-        try? database?.upsert(report, id: report.id, time: report.time, into: .selfReport)
+        saving { try $0.upsert(report, id: report.id, time: report.time, into: .selfReport) }
         entriesChanged()
     }
 
     func deleteSelfReport(_ report: SelfReport) {
-        try? database?.delete(id: report.id, from: .selfReport)
+        saving { try $0.delete(id: report.id, from: .selfReport) }
         entriesChanged()
     }
 
     func saveReactionTest(_ result: ReactionTestResult) {
-        try? database?.upsert(result, id: result.id, time: result.time, into: .reactionTest)
+        saving { try $0.upsert(result, id: result.id, time: result.time, into: .reactionTest) }
         entriesChanged()
     }
 
     func deleteReactionTest(_ result: ReactionTestResult) {
-        try? database?.delete(id: result.id, from: .reactionTest)
+        saving { try $0.delete(id: result.id, from: .reactionTest) }
         entriesChanged()
     }
 
@@ -516,88 +654,113 @@ final class AppModel {
         var reactionTests: [ReactionTestResult]
         var gaps: [Gap]
         var starters: [Starter] { events.compactMap(\.asStarter) }
-    }
 
-    private func loadInput(since: Date) -> AnalysisInput? {
-        guard let database else { return nil }
-        return AnalysisInput(
-            keyboard: (try? database.fetch(KeyboardWindow.self, from: .windowKeyboard, since: since)) ?? [],
-            pointer: (try? database.fetch(PointerWindow.self, from: .windowPointer, since: since)) ?? [],
-            camera: (try? database.fetch(CameraWindow.self, from: .windowCamera, since: since)) ?? [],
-            context: (try? database.fetch(ContextWindow.self, from: .windowContext, since: since)) ?? [],
-            events: (try? database.fetch(LogEvent.self, from: .event, since: since)) ?? [],
-            selfReports: (try? database.fetch(SelfReport.self, from: .selfReport, since: since)) ?? [],
-            reactionTests: (try? database.fetch(ReactionTestResult.self, from: .reactionTest, since: since)) ?? [],
-            gaps: (try? database.fetch(Gap.self, from: .gap, since: since)) ?? [])
-    }
-
-    func recomputeAnalysis() {
-        let since = Date().addingTimeInterval(-Self.analysisLookbackDays * 86_400)
-        guard let input = loadInput(since: since) else { return }
-        let currentBaseline = baseline
-        refreshStorageStats()
-
-        Task.detached(priority: .utility) {
-            let rows = FeatureExtractor.rows(keyboard: input.keyboard, pointer: input.pointer,
-                                             camera: input.camera, context: input.context)
-            // First run, or baseline older than two days (nightly job missed): rebuild now.
-            let effective = currentBaseline.stats.isEmpty
-                || Date().timeIntervalSince(currentBaseline.computedAt) > 2 * 86_400
-                ? BaselineBuilder.build(rows: rows, starters: input.starters, weights: currentBaseline.weights,
-                                        weightHistory: currentBaseline.weightHistory,
-                                        routineStart: RoutineBuilder.currentStart(starters: input.starters))
-                : currentBaseline
-            let points = DriftIndex.points(rows: rows, baseline: effective)
-            let days = DayBuilder.build(points: points, events: input.events, selfReports: input.selfReports,
-                                        reactionTests: input.reactionTests, cameraWindows: input.camera,
-                                        gaps: input.gaps)
-            let snapshot = AnalysisSnapshot(
-                points: points,
-                rows: rows,
-                days: days,
-                signals: SignalBuilder.build(rows: rows, baseline: effective),
-                effect: PatternAnalysis.effectWindow(days: days, normalUpper: effective.indexUpper),
-                tracking: TrackingVerdict.evaluate(points: points, reactionTests: input.reactionTests,
-                                                   selfReports: input.selfReports),
-                curve: CurveBuilder.build(points: points, starters: input.starters, baseline: effective),
-                context: input.context,
-                camera: input.camera,
-                computedAt: Date())
-
-            await MainActor.run {
-                let model = AppModel.shared
-                model.baseline = effective
-                model.analysis = snapshot
+        /// Reads and decrypts the lookback. Never on the main thread: two months are
+        /// several thousand sealed windows.
+        init(database: Database) {
+            let since = Date().addingTimeInterval(-AppModel.analysisLookbackDays * 86_400)
+            func load<T: Decodable>(_ type: T.Type, _ table: Database.Table) -> [T] {
+                (try? database.fetch(type, from: table, since: since)) ?? []
             }
+            keyboard = load(KeyboardWindow.self, .windowKeyboard)
+            pointer = load(PointerWindow.self, .windowPointer)
+            camera = load(CameraWindow.self, .windowCamera)
+            context = load(ContextWindow.self, .windowContext)
+            events = load(LogEvent.self, .event)
+            selfReports = load(SelfReport.self, .selfReport)
+            reactionTests = load(ReactionTestResult.self, .reactionTest)
+            gaps = load(Gap.self, .gap)
+        }
+
+        var rows: [FeatureRow] {
+            FeatureExtractor.rows(keyboard: keyboard, pointer: pointer, camera: camera, context: context)
         }
     }
 
-    private func refreshStorageStats() {
+    private var analysisRequested = false
+    private var analysisRunning = false
+    /// Raised when data or baseline are replaced: results computed before are dropped.
+    private var analysisGeneration = 0
+
+    /// One pass at a time; requests during a pass lead to one more pass.
+    func recomputeAnalysis() {
+        analysisRequested = true
+        guard !analysisRunning else { return }
+        analysisRunning = true
+        Task {
+            while analysisRequested {
+                analysisRequested = false
+                await analyse()
+            }
+            analysisRunning = false
+        }
+    }
+
+    private func analyse() async {
         guard let database else { return }
+        let current = baseline
+        let generation = analysisGeneration
+        let result = await Task.detached(priority: .userInitiated) {
+            Self.analyse(database: database, baseline: current)
+        }.value
+        guard generation == analysisGeneration else { return }
+        baseline = result.baseline
+        analysis = result.snapshot
+        storage = result.storage
+    }
+
+    private nonisolated static func analyse(database: Database, baseline current: Baseline)
+        -> (baseline: Baseline, snapshot: AnalysisSnapshot, storage: StorageStats) {
+        let input = AnalysisInput(database: database)
+        let rows = input.rows
+        let baseline = current.needsRebuild()
+            ? BaselineBuilder.build(rows: rows, starters: input.starters, weights: current.weights,
+                                    weightHistory: current.weightHistory,
+                                    routineStart: RoutineBuilder.currentStart(starters: input.starters))
+            : current
+        let points = DriftIndex.points(rows: rows, baseline: baseline)
+        let days = DayBuilder.build(points: points, events: input.events, selfReports: input.selfReports,
+                                    reactionTests: input.reactionTests, cameraWindows: input.camera,
+                                    gaps: input.gaps)
+        let snapshot = AnalysisSnapshot(
+            points: points,
+            rows: rows,
+            days: days,
+            signals: SignalBuilder.build(rows: rows, baseline: baseline),
+            effect: PatternAnalysis.effectWindow(days: days, normalUpper: baseline.indexUpper),
+            tracking: TrackingVerdict.evaluate(points: points, reactionTests: input.reactionTests,
+                                               selfReports: input.selfReports),
+            cameraCheck: CameraCheck.evaluate(rows: rows, baseline: baseline, reactionTests: input.reactionTests,
+                                              selfReports: input.selfReports),
+            curve: CurveBuilder.build(points: points, starters: input.starters, baseline: baseline),
+            context: input.context,
+            camera: input.camera,
+            computedAt: Date())
+        return (baseline, snapshot, storageStats(database))
+    }
+
+    private nonisolated static func storageStats(_ database: Database) -> StorageStats {
         let windowTables: [Database.Table] = [.windowKeyboard, .windowPointer, .windowCamera, .windowContext]
         let entryTables: [Database.Table] = [.event, .selfReport, .reactionTest]
-        let oldest = (windowTables + entryTables).compactMap { database.oldestTime($0) }.min()
-        storage = StorageStats(
+        return StorageStats(
             windows: windowTables.reduce(0) { $0 + database.count($1) },
             entries: entryTables.reduce(0) { $0 + database.count($1) },
             bytes: database.fileSize,
-            oldest: oldest,
+            oldest: (windowTables + entryTables).compactMap { database.oldestTime($0) }.min(),
             newestWindow: windowTables.compactMap { database.newestTime($0) }.max())
     }
 
     /// Nightly: retention, adapt weights, rebuild baseline, back up the database.
     func runNightlyJobs() async {
         guard let database else { return }
-        if retentionDays > 0 {
-            try? database.deleteOlder(than: Date().addingTimeInterval(-Double(retentionDays) * 86_400))
-        }
-        let since = Date().addingTimeInterval(-Self.analysisLookbackDays * 86_400)
-        guard let input = loadInput(since: since) else { return }
         let previous = baseline
+        let generation = analysisGeneration
+        let cutoff = retentionDays > 0 ? Date().addingTimeInterval(-Double(retentionDays) * 86_400) : nil
 
-        let rebuilt = await Task.detached(priority: .background) {
-            let rows = FeatureExtractor.rows(keyboard: input.keyboard, pointer: input.pointer,
-                                             camera: input.camera, context: input.context)
+        let rebuilt = await Task.detached(priority: .utility) {
+            if let cutoff { try? database.deleteOlder(than: cutoff) }
+            let input = AnalysisInput(database: database)
+            let rows = input.rows
             let routineStart = RoutineBuilder.currentStart(starters: input.starters)
             let draft = BaselineBuilder.build(rows: rows, starters: input.starters, weights: previous.weights,
                                               routineStart: routineStart)
@@ -608,9 +771,14 @@ final class AppModel {
                                          routineStart: routineStart)
         }.value
 
+        // Everything was deleted meanwhile: do not bring a baseline back.
+        guard generation == analysisGeneration else { return }
+        analysisGeneration += 1
         baseline = rebuilt
-        try? database.insert(rebuilt, id: Baseline.storageID, time: rebuilt.computedAt, into: .baseline, replace: true)
-        try? database.backup()
+        await Task.detached(priority: .utility) {
+            try? database.insert(rebuilt, id: Baseline.storageID, time: rebuilt.computedAt, into: .baseline, replace: true)
+            try? database.backup()
+        }.value
         reloadEntries()
         recomputeAnalysis()
     }
@@ -639,8 +807,10 @@ final class AppModel {
 
     /// "How did today start?" once per day after `noonHour`, only if nothing was logged.
     func periodicChecks() async {
+        loginItem.refresh()
         await refreshStatus()
         notificationsAllowed = await Reminders.allowed()
+        await warnIfNeeded()
         await weeklyReviewIfDue()
         guard noonCheckEnabled else { return }
         let now = Date()
@@ -708,14 +878,14 @@ final class AppModel {
         for line in lines {
             switch line {
             case .event(let event):
-                try? database?.upsert(event, id: event.id, time: event.time, into: .event)
+                store(event)
                 if event.kind == .starter || event.kind == .noStarter,
                    Calendar.current.isDateInToday(event.time) {
                     Reminders.clearStarterQuestions()
                 }
             case .checkIn(let time, let focus, let id):
                 let report = SelfReport(id: id, time: time, focus: focus, note: "inbox")
-                try? database?.upsert(report, id: report.id, time: report.time, into: .selfReport)
+                saving { try $0.upsert(report, id: report.id, time: report.time, into: .selfReport) }
             }
         }
         inboxLastImport = (Date(), lines.count)
@@ -773,7 +943,12 @@ final class AppModel {
     /// what you typed outside the log (usual starters, report questions).
     func deleteAllData() async {
         await agent.discardPendingData()
-        try? database?.deleteAll()
+        analysisGeneration += 1
+        do {
+            try database?.deleteAll()
+        } catch {
+            errorMessage = "Deleting failed, some data may still be there: \(error.localizedDescription)"
+        }
         usualStarters = []
         for key in [Self.reportQuestionsKey, "lastPreparation", "lastDoseMg"] {
             UserDefaults.standard.removeObject(forKey: key)
@@ -785,24 +960,26 @@ final class AppModel {
         reactionTests = []
         gaps = []
         revision += 1
-        refreshStorageStats()
+        storage = database.map(Self.storageStats)
     }
 
     // MARK: Presentation
 
-    var menuBarGlyph: MenuBarGlyph {
-        if isDemo { return .recording }
-        guard agentReachable, let status else { return .attention }
-        switch status.state {
-        case .recording: return status.cameraSampling ? .cameraSampling : .recording
-        case .paused: return .paused
-        case .gap: return .gap
-        case .permissionMissing: return .attention
+    /// The logo as it looks right now: one tick per sensor that is on.
+    var menuBarIcon: MenuBarIcon {
+        guard agentReachable, let status else { return MenuBarIcon(state: .attention) }
+        let state: MenuBarIcon.State = switch status.state {
+        case .recording: .recording
+        case .paused: .paused
+        case .gap: .gap
+        case .permissionMissing: .attention
         }
+        return MenuBarIcon(state: state, keyboard: sensors.keyboard, pointer: sensors.pointer,
+                           appSwitches: sensors.appSwitches, camera: cameraConfig.isOn,
+                           cameraSampling: status.cameraSampling)
     }
 
     var statusText: String {
-        if isDemo { return "Demo: a simulated month" }
         guard agentReachable, let status else { return "Sensor agent not reachable" }
         switch status.state {
         case .recording: return "Recording"
@@ -818,8 +995,13 @@ final class AppModel {
 
     var cameraStatusText: String {
         guard let status else { return "unknown" }
-        if status.cameraSampling { return "sampling now" }
-        if let reason = status.cameraPauseReason {
+        if status.cameraSampling { return "measuring now" }
+        let pause = status.cameraPauseReason
+        if cameraConfig.isOn, pause?.isIntended != true, pause != .externalDisplay {
+            if let trouble = status.cameraTrouble, trouble.isCurrent(Date()) { return trouble.kind.label }
+            if let problem = status.cameraProblem { return problem.label }
+        }
+        if let reason = pause {
             return reason == .off ? "off" : "paused: \(reason.label)"
         }
         return "ready"

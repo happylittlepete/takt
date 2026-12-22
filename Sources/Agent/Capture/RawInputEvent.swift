@@ -3,12 +3,13 @@ import Foundation
 enum RawEventKind: UInt8, Sendable {
     case keyDown
     case keyUp
+    /// A held delete key, or one more letter of a word-wise delete. No other key repeats.
+    case deleteRepeat
     case pointerMove
     case primaryDown
     case primaryUp
     case secondaryDown
     case scroll
-    case gesture
 }
 
 /// One reduced input event as it sits in the ring buffer.

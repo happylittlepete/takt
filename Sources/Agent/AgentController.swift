@@ -16,6 +16,7 @@ final class AgentController {
     private let aggregator: WindowAggregator
     private let contextMonitor: ContextMonitor
     private let deviceMonitor: DeviceMonitor
+    private let keyboardLayout: KeyboardLayout
     private let media = MediaUsageMonitor()
     private let camera: CameraScheduler
     private var server: XPCServer?
@@ -41,6 +42,7 @@ final class AgentController {
         tap = EventTap(buffer: buffer, context: context)
         contextMonitor = ContextMonitor(context: context)
         deviceMonitor = DeviceMonitor(context: context)
+        keyboardLayout = KeyboardLayout(context: context)
         camera = CameraScheduler(media: media)
         paused = defaults.bool(forKey: "paused")
         pausedUntil = defaults.object(forKey: "pausedUntil") as? Date
@@ -70,8 +72,13 @@ final class AgentController {
         }
 
         applySensors()
-        deviceMonitor.onDisplayChange = { [weak self] _ in self?.camera.conditionsChanged() }
+        deviceMonitor.onDisplayChange = { [weak self] _ in
+            self?.camera.displaysChanged()
+            self?.applyCameraCenter()
+            self?.publish()
+        }
         deviceMonitor.start()
+        keyboardLayout.start()
         contextMonitor.onEvent = { [weak self] event in self?.handle(event) }
         contextMonitor.onAppSwitch = { [weak self] in
             guard let self, self.sensors.appSwitches, self.isCapturing else { return }
@@ -91,8 +98,8 @@ final class AgentController {
         }
         camera.externalDisplay = { [weak self] in self?.deviceMonitor.externalDisplay ?? false }
         camera.onSample = { [weak self] sample in self?.aggregator.add(sample) }
-        camera.config = loadCameraConfig()
-        aggregator.setCameraCenter(yaw: camera.config.centerYawDeg, pitch: camera.config.centerPitchDeg)
+        camera.onChange = { [weak self] in self?.publish() }
+        setCameraConfig(loadCameraConfig())
 
         let server = XPCServer(controller: self)
         server.resume()
@@ -111,7 +118,6 @@ final class AgentController {
             scheduleResume()
         }
         refreshPermission()
-        aggregator.start()
         AgentLog.lifecycle.info("Agent started")
     }
 
@@ -184,21 +190,31 @@ final class AgentController {
         resumeTimer = timer
     }
 
+    /// The one switch. Switching on again brings back the mode used last.
     func setCameraEnabled(_ value: Bool) {
         var config = camera.config
-        config.mode = value ? (config.mode == .off ? .sampling : config.mode) : .off
+        guard value != config.isOn else { return }
+        config.mode = value
+            ? defaults.string(forKey: "lastCameraMode").flatMap(CameraMode.init) ?? .sampling
+            : .off
         setCameraConfig(config)
     }
 
     func setCameraConfig(_ config: CameraConfig) {
-        camera.config = config
+        if config.isOn { defaults.set(config.mode.rawValue, forKey: "lastCameraMode") }
         defaults.set(XPCCoding.encode(config), forKey: "cameraConfig")
-        aggregator.setCameraCenter(yaw: config.centerYawDeg, pitch: config.centerPitchDeg)
+        camera.config = config
+        applyCameraCenter()
     }
 
-    func cameraPreview(completion: @escaping @MainActor (CameraPreview?) -> Void) {
-        guard isCapturing else { completion(nil); return }
-        camera.preview(completion: completion)
+    /// Your usual head position, for the displays connected now.
+    private func applyCameraCenter() {
+        let calibration = camera.config.calibration(external: deviceMonitor.externalDisplay)
+        aggregator.setCameraCenter(yaw: calibration?.headYaw, pitch: calibration?.headPitch)
+    }
+
+    func cameraPreview(seconds: Double, completion: @escaping @MainActor (CameraPreview) -> Void) {
+        camera.preview(seconds: seconds, completion: completion)
     }
 
     private func loadCameraConfig() -> CameraConfig {
@@ -217,6 +233,7 @@ final class AgentController {
     private func applySensors() {
         context.keyboardEnabled.store(sensors.keyboard, ordering: .relaxed)
         context.pointerEnabled.store(sensors.pointer, ordering: .relaxed)
+        publish()
     }
 
     // MARK: Context
@@ -264,14 +281,29 @@ final class AgentController {
 
     private func updateCapturing() {
         context.capturing.store(isCapturing, ordering: .relaxed)
+        aggregator.setActive(isCapturing)
         let state = currentState
         if state != lastState {
             lastState = state
             stateSince = Date()
+            publish()
         }
     }
 
     // MARK: Status
+
+    private var publishPending = false
+
+    /// Tells the app that something it shows has changed. Several changes in one go
+    /// (lock: gap, camera, state) become one message.
+    private func publish() {
+        guard !publishPending else { return }
+        publishPending = true
+        Task { @MainActor in
+            publishPending = false
+            server?.broadcast(status)
+        }
+    }
 
     private var currentState: AgentState {
         if !permission { return .permissionMissing }
@@ -291,7 +323,8 @@ final class AgentController {
     }
 
     var status: AgentStatus {
-        AgentStatus(
+        let (live, dropped) = aggregator.snapshot()
+        return AgentStatus(
             state: currentState,
             gapReason: currentGapReason,
             since: stateSince,
@@ -299,13 +332,17 @@ final class AgentController {
             inputPermission: permission,
             cameraEnabled: camera.enabled,
             cameraSampling: camera.isSampling && !camera.isPreviewing,
-            droppedEvents: aggregator.droppedEvents(),
+            droppedEvents: dropped,
             pausedUntil: paused ? pausedUntil : nil,
             camera: camera.config,
             cameraPauseReason: camera.isSampling ? nil : camera.pauseReason(),
             lastCameraMeasurement: camera.lastMeasurement,
             sensors: sensors,
-            devices: deviceMonitor.info
+            devices: deviceMonitor.info,
+            cameraProblem: camera.problem,
+            cameraTrouble: camera.trouble,
+            live: live,
+            protocolVersion: Config.agentProtocolVersion
         )
     }
 }

@@ -302,7 +302,7 @@ struct ReportPage: View {
         block("Method") {
             Text("* Sleep marked ≤ is the Mac rest window: last use in the evening to first use in the morning, an upper bound, not measured sleep.")
                 .foregroundStyle(.gray)
-            Text("Drift measures how far your typing rhythm, pointer movement, app switching and (if on) head movement deviate from your own beat, only in the less-steady direction. Your beat = windows 1–4 h after a starter over the last 14 days. No key codes, text or images are stored. Everything is computed on this Mac, without network.")
+            Text("Drift measures how far your typing rhythm, corrections, touchpad or mouse movement, app switching and (if the camera is on) looking away deviate from your own beat, only in the less-steady direction. Your beat = windows 1–4 h after a starter over the last 14 days. No key codes, text or images are stored. Everything is computed on this Mac, without network.")
                 .foregroundStyle(.gray)
         }
         block("What this is not") {

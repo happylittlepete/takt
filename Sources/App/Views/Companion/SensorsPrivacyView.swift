@@ -10,6 +10,7 @@ struct SensorsPrivacyView: View {
         Form {
             statusSection
             sensorSection
+            CameraSection()
             Section("Gaps today") {
                 GapList(gaps: model.todayGaps)
             }
@@ -17,7 +18,6 @@ struct SensorsPrivacyView: View {
             storageSection
             InboxSection()
             setupSection
-            LabsSection()
         }
         .formStyle(.grouped)
         .navigationTitle("Sensors & Privacy")
@@ -35,10 +35,14 @@ struct SensorsPrivacyView: View {
             LabeledContent("Camera", value: model.cameraStatusText)
             if let m = model.status?.lastCameraMeasurement {
                 LabeledContent("Last camera measurement",
-                               value: "\(m.time.formatted(date: .omitted, time: .shortened)), \(Int(m.duration / 60)) min \(Int(m.duration) % 60) s, face in \(Int(m.faceShare * 100))% of frames")
+                               value: "\(m.time.formatted(date: .omitted, time: .shortened)), \(Int(m.duration / 60)) min \(Int(m.duration) % 60) s, face in \(Int(m.faceShare * 100))% of frames\(m.withEyes.map { $0 ? ", with eyes" : ", head only" } ?? "")")
             }
             if let status = model.status {
                 LabeledContent("Windows waiting at the sensor agent", value: "\(status.pendingBatches)")
+                if let live = status.live {
+                    LabeledContent("Window being recorded",
+                                   value: "since \(live.start.formatted(date: .omitted, time: .shortened)): \(live.keystrokes) keys, \(live.clicks) clicks, \(live.appSwitches) app switches")
+                }
                 if status.droppedEvents > 0 {
                     LabeledContent("Dropped events (buffer full)", value: "\(status.droppedEvents)")
                 }
@@ -51,12 +55,12 @@ struct SensorsPrivacyView: View {
     private var sensorSection: some View {
         Section {
             Toggle("Keyboard (timing and category, never keys)", isOn: sensorBinding(\.keyboard))
-            Toggle("Pointer (movement, clicks, scrolling)", isOn: sensorBinding(\.pointer))
+            Toggle("Touchpad and mouse (movement, clicks, scrolling)", isOn: sensorBinding(\.pointer))
             Toggle("Count app switches (never which app)", isOn: sensorBinding(\.appSwitches))
             if let devices = model.status?.devices {
                 LabeledContent("Keyboard right now", value: label(devices.keyboard))
                 LabeledContent("Pointer right now", value: label(devices.pointer))
-                LabeledContent("External display", value: devices.externalDisplay ? "yes (camera paused)" : "no")
+                LabeledContent("External display", value: devices.externalDisplay ? "yes" : "no")
                 if !devices.perEventAttribution {
                     Text("In sandbox mode, devices cannot be told apart. Values count as “unknown”.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -186,7 +190,6 @@ struct SensorsPrivacyView: View {
     }
 }
 
-/// Camera: mode, schedule, last measurement, setup preview (derived values only).
 /// One user-chosen text file that iPhone Shortcuts append to (docs/shortcuts.md).
 struct InboxSection: View {
     @Environment(AppModel.self) private var model
@@ -216,163 +219,195 @@ struct InboxSection: View {
     }
 }
 
-/// The camera is a Labs feature: highest trust and energy cost, and it never
-/// measures on a docked laptop. Offered mainly when typing alone is unclear.
-struct LabsSection: View {
-    @Environment(AppModel.self) private var model
-
-    private var advice: String {
-        switch model.analysis.tracking.verdict {
-        case .tracks:
-            "Typing already tracks you. The camera is not needed."
-        case .doesNotTrack:
-            "Typing does not track you. The camera is unlikely to change that, but you can try."
-        case .unclear:
-            "Takt cannot yet tell whether typing tracks you. Head angle and looking away may add a signal."
-        }
-    }
-
-    var body: some View {
-        @Bindable var model = model
-        Section {
-            Toggle("Camera experiments", isOn: $model.labsCameraVisible)
-            Text(advice).font(.caption).foregroundStyle(.secondary)
-        } header: {
-            Text("Labs")
-        } footer: {
-            Text("Labs features are experimental and off by default. The camera uses the built-in camera only and pauses with an external display.")
-        }
-        if model.labsCameraVisible || model.cameraConfig.isOn {
-            CameraSection()
-        }
-    }
-}
-
+/// Camera: one switch, then mode, schedule, calibration and a live check. Derived
+/// values only; the app never receives an image.
 struct CameraSection: View {
     @Environment(AppModel.self) private var model
     @State private var preview: CameraPreview?
-    @State private var previewRunning = false
     @State private var previewTask: Task<Void, Never>?
 
     private var config: CameraConfig { model.cameraConfig }
+    private var externalDisplay: Bool { model.status?.devices?.externalDisplay ?? false }
+    /// The one that fits the displays connected now.
+    private var calibration: GazeCalibration? { config.calibration(external: externalDisplay) }
 
     var body: some View {
         Section {
-            Picker("Mode", selection: binding(\.mode)) {
-                ForEach(CameraMode.allCases) { Text($0.label).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            if config.mode != .off {
-                Picker("Sampling", selection: sampleBinding) {
+            Toggle("Camera (head and eyes, never an image)", isOn: Binding(
+                get: { config.isOn },
+                set: { on in
+                    if !on { stopPreview() }
+                    Task { await model.setCameraEnabled(on) }
+                }))
+            .disabled(!model.agentReachable)
+            if config.isOn {
+                stateRow
+                Picker("When", selection: binding(\.mode)) {
+                    Text("While you work").tag(CameraMode.sampling)
+                    Text("In work blocks only").tag(CameraMode.workBlocks)
+                }
+                if config.mode == .workBlocks { workBlockRow }
+                Picker("How often", selection: sampleBinding) {
+                    Text("20 s every minute").tag(SamplePreset(sample: 20, period: 60))
                     Text("1 min every 5 min").tag(SamplePreset(sample: 60, period: 300))
                     Text("2 min every 10 min").tag(SamplePreset(sample: 120, period: 600))
                     Text("2 min every 15 min").tag(SamplePreset(sample: 120, period: 900))
-                    Text("20 s every minute").tag(SamplePreset(sample: 20, period: 60))
                 }
-                if config.mode == .workBlocks {
-                    HStack {
-                        if let until = config.workBlockUntil, until > Date() {
-                            Text("Work block until \(until.formatted(date: .omitted, time: .shortened))")
-                            Spacer()
-                            Button("End") { Task { await model.endWorkBlock() } }
-                        } else {
-                            Text("No work block active")
-                            Spacer()
-                            Button("Start 1 h") { Task { await model.startWorkBlock(hours: 1) } }
-                            Button("Start 2 h") { Task { await model.startWorkBlock(hours: 2) } }
-                        }
-                    }
-                }
-                Toggle("Schedule", isOn: binding(\.schedule.enabled))
-                if config.schedule.enabled {
-                    HStack {
-                        ForEach([2, 3, 4, 5, 6, 7, 1], id: \.self) { day in
-                            Toggle(Calendar.current.veryShortWeekdaySymbols[day - 1], isOn: Binding(
-                                get: { config.schedule.weekdays.contains(day) },
-                                set: { on in
-                                    var c = config
-                                    if on { c.schedule.weekdays.insert(day) } else { c.schedule.weekdays.remove(day) }
-                                    apply(c)
-                                }))
-                            .toggleStyle(.button)
-                        }
-                    }
-                    Stepper("From \(config.schedule.startHour):00", value: binding(\.schedule.startHour), in: 0...23)
-                    Stepper("Until \(config.schedule.endHour):00", value: binding(\.schedule.endHour), in: 1...24)
-                }
-                LabeledContent("State", value: model.cameraStatusText)
+                Toggle("Only at set times", isOn: binding(\.schedule.enabled))
+                if config.schedule.enabled { scheduleRows }
+                calibrationBlock
+                previewBlock
+                Text(model.analysis.cameraCheck.sentence)
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            previewBlock
         } header: {
-            Text("Camera (Labs)")
+            Text("Camera")
         } footer: {
-            Text("Images stay in the camera service’s memory and are discarded after analysis. Only geometry (head angle, eye opening, face size), no face recognition. The green camera light shows every measurement. Pauses automatically during video calls, with an external display, when the screen is locked, in Low Power Mode and below 20% battery.")
+            Text("Measures how often and how long you look away, how much your head moves, and blinks. Images stay in the memory of the camera service and are discarded one by one after analysis. No face recognition, and Takt never works out where on the screen you look. The green light shows every measurement. The camera pauses during video calls, with the screen locked, in Low Power Mode and below 20% battery. If somebody else sits next to you, the measurement is thrown away.")
         }
-        .onDisappear { stopPreview() }
+        .onDisappear {
+            stopPreview()
+            model.calibration.close()
+        }
     }
+
+    // MARK: State
+
+    private var stateRow: some View {
+        HStack {
+            LabeledContent("Right now", value: model.cameraStatusText)
+            if model.status?.cameraProblem == .notAllowed {
+                Button("Open Camera settings") { SystemSettingsLinks.openCamera() }
+            }
+        }
+    }
+
+    private var workBlockRow: some View {
+        HStack {
+            if let until = config.workBlockUntil, until > Date() {
+                Text("Work block until \(until.formatted(date: .omitted, time: .shortened))")
+                Spacer()
+                Button("End") { Task { await model.endWorkBlock() } }
+            } else {
+                Text("No work block active")
+                Spacer()
+                Button("Start 1 h") { Task { await model.startWorkBlock(hours: 1) } }
+                Button("Start 2 h") { Task { await model.startWorkBlock(hours: 2) } }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var scheduleRows: some View {
+        HStack {
+            ForEach([2, 3, 4, 5, 6, 7, 1], id: \.self) { day in
+                Toggle(Calendar.current.veryShortWeekdaySymbols[day - 1], isOn: Binding(
+                    get: { config.schedule.weekdays.contains(day) },
+                    set: { on in
+                        var c = config
+                        if on { c.schedule.weekdays.insert(day) } else { c.schedule.weekdays.remove(day) }
+                        apply(c)
+                    }))
+                .toggleStyle(.button)
+            }
+        }
+        Stepper("From \(config.schedule.startHour):00", value: binding(\.schedule.startHour), in: 0...23)
+        Stepper("Until \(config.schedule.endHour):00", value: binding(\.schedule.endHour), in: 1...24)
+    }
+
+    // MARK: Calibration
+
+    private var calibrationBlock: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Calibration").bold()
+                Spacer()
+                if calibration != nil {
+                    Button("Reset") {
+                        var c = config
+                        c.removeCalibration(external: externalDisplay)
+                        apply(c)
+                    }
+                }
+                Button(calibration == nil ? "Calibrate (15 s)" : "Calibrate again") {
+                    stopPreview()
+                    model.calibration.start(model: model)
+                }
+                .disabled(model.calibration.isRunning || model.isDemo)
+            }
+            Text(calibrationText).font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var calibrationText: String {
+        guard let c = calibration else {
+            return externalDisplay
+                ? "Look at five dots, so that Takt knows where your external display is. Until then the camera is paused. The calibration for the built-in display is kept."
+                : "Look at five dots, so that Takt knows where your screen is. Without it, Takt assumes a laptop in front of you, and pauses with an external display."
+        }
+        let day = c.date.formatted(date: .abbreviated, time: .shortened)
+        let setup = c.externalDisplay ? "with an external display" : "for the built-in display"
+        return "Done \(day), \(setup), \(c.usesEyes ? "with head and eyes" : "with the angle of your head only")."
+    }
+
+    // MARK: Live check
 
     private var previewBlock: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Setup preview").bold()
+                Text("Live check").bold()
                 Spacer()
-                Button(previewRunning ? "Stop preview" : "Start preview") {
-                    previewRunning ? stopPreview() : startPreview()
+                Button(previewTask != nil ? "Stop" : "Start") {
+                    previewTask != nil ? stopPreview() : startPreview()
                 }
+                .disabled(model.isDemo)
             }
-            Text("Shows only the derived values live, never the camera image.").font(.caption).foregroundStyle(.secondary)
+            Text("Look around and see what Takt makes of it. Values only, never the camera image.")
+                .font(.caption).foregroundStyle(.secondary)
             if let p = preview {
                 Grid(alignment: .leading, horizontalSpacing: 18) {
-                    GridRow { Text("Face"); Text(p.faceFound ? "found" : "not found") }
-                    GridRow { Text("On screen"); Text(p.onScreen ? "yes" : "no") }
-                    if let yaw = p.relativeYawDeg, let pitch = p.relativePitchDeg {
-                        GridRow { Text("Head relative to center"); Text("side \(yaw.fmt(0))°, tilt \(pitch.fmt(0))°").monospacedDigit() }
-                    }
-                    if let size = p.faceSize {
-                        GridRow { Text("Face size"); Text("\(Int(size * 100))% of image width") }
+                    if let why = p.pauseReason?.label ?? p.problem?.label {
+                        GridRow { Text("Measurement"); Text("none: \(why)") }
+                    } else {
+                        GridRow { Text("Face"); Text(p.faceFound ? "found" : "not found") }
+                        if p.faceFound {
+                            GridRow { Text("Eyes"); Text(p.eyesFound ? "readable" : "not readable, using the head alone") }
+                            if let direction = p.direction { GridRow { Text("Looking"); Text(direction.label) } }
+                            if let yaw = p.yawDeg, let pitch = p.pitchDeg {
+                                GridRow { Text("Head"); Text("side \(yaw.fmt(0))°, tilt \(pitch.fmt(0))°").monospacedDigit() }
+                            }
+                        }
                     }
                 }
                 .font(.callout)
-                Button("Save current sitting position as center") {
-                    var c = config
-                    c.centerYawDeg = p.yawDeg
-                    c.centerPitchDeg = p.pitchDeg
-                    apply(c)
-                }
-                .disabled(!p.faceFound || p.yawDeg == nil)
-            } else if previewRunning {
+            } else if previewTask != nil {
                 ProgressView().controlSize(.small)
-            }
-            if config.centerYawDeg != nil {
-                HStack {
-                    Text("Saved center: side \((config.centerYawDeg ?? 0).fmt(0))°, tilt \((config.centerPitchDeg ?? 0).fmt(0))°")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Button("Reset") {
-                        var c = config
-                        c.centerYawDeg = nil
-                        c.centerPitchDeg = nil
-                        apply(c)
-                    }
-                    .buttonStyle(.link).font(.caption)
-                }
             }
         }
     }
 
+    /// A forgotten live check must not keep the camera on.
+    private static let previewLimit: TimeInterval = 120
+
     private func startPreview() {
-        previewRunning = true
+        preview = nil
         previewTask = Task {
-            while !Task.isCancelled {
-                if let p = await model.cameraPreview() { preview = p }
-                try? await Task.sleep(for: .milliseconds(300))
+            let end = Date().addingTimeInterval(Self.previewLimit)
+            while !Task.isCancelled, Date() < end {
+                let next = await model.cameraPreview(seconds: 0.5)
+                guard !Task.isCancelled else { return }
+                preview = next
+                try? await Task.sleep(for: .milliseconds(preview?.faceFound == true ? 50 : 600))
             }
+            stopPreview()
         }
     }
 
     private func stopPreview() {
         previewTask?.cancel()
         previewTask = nil
-        previewRunning = false
+        preview = nil
     }
 
     private struct SamplePreset: Hashable {

@@ -117,6 +117,7 @@ targets:
       - Sources/Agent/Storage/RunMarker.swift
       - Sources/App/Services/Inbox.swift
       - Sources/App/Services/HealthCheck.swift
+      - Sources/App/Services/HealthWarnings.swift
       - Sources/VisionService/FrameStats.swift
       - Sources/App/Analysis
       - Sources/App/Storage/Database.swift

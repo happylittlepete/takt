@@ -12,6 +12,9 @@ final class InputContext: Sendable {
     /// Key-downs seen by the tap, for the secure-input watchdog.
     let keyDownsSeen = Atomic<Int>(0)
 
+    /// Position of the undo key on the current layout (see `KeyboardLayout`).
+    let undoKeyCode = Atomic<Int64>(KeyClassifier.ansiZ)
+
     /// Sensor switches from the app. Off = the callback drops that kind of event.
     let keyboardEnabled = Atomic<Bool>(true)
     let pointerEnabled = Atomic<Bool>(true)

@@ -5,16 +5,32 @@ import AppKit
 @MainActor
 final class AgentAppDelegate: NSObject, NSApplicationDelegate {
     private var controller: AgentController?
+    private var termination: DispatchSourceSignal?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         do {
             let controller = try AgentController()
             controller.start()
             self.controller = controller
+            watchTermination()
         } catch {
             AgentLog.lifecycle.fault("Agent could not start: \(error.localizedDescription, privacy: .public)")
             NSApp.terminate(nil)
         }
+    }
+
+    /// launchd ends agents with SIGTERM (logout, update, switched off in Login Items), which
+    /// AppKit does not turn into `applicationWillTerminate`. Without this, the window being
+    /// recorded would be lost and the next start would report a crash.
+    private func watchTermination() {
+        signal(SIGTERM, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.controller?.shutdown() }
+            exit(0)
+        }
+        source.resume()
+        termination = source
     }
 
     func applicationWillTerminate(_ notification: Notification) {

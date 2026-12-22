@@ -35,6 +35,14 @@ enum RobustStats {
         return 1.4826 * median(deviations)
     }
 
+    /// MAD, or, when more than half of the values are the same (rare events such as
+    /// misclicks or undo), the mean absolute deviation on the same scale.
+    static func spread(_ values: [Double], median m: Double) -> Double {
+        let robust = mad(values, median: m)
+        guard robust == 0 else { return robust }
+        return 1.2533 * mean(values.map { abs($0 - m) })
+    }
+
     static func mean(_ values: [Double]) -> Double {
         values.isEmpty ? .nan : vDSP.mean(values)
     }

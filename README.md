@@ -5,10 +5,10 @@
 # Takt
 
 **Reads your rhythm, not your words.**<br>
-A Mac menu bar app that shows when your day is on beat and when it drifts, from the timing of your typing alone.<br>
+A Mac menu bar app that shows when your day is on beat and when it drifts, from the rhythm of your typing and touchpad.<br>
 Everything stays on your Mac. 🔒 No network, no key codes, no account.
 
-🍎 macOS 15+ · 🐿️ lives in the menu bar · 📴 works offline, always · 📤 full export · 📄 GPL-3.0
+🍎 macOS 15+ · 🥁 lives in the menu bar · 📴 works offline, always · 📤 full export · 📄 GPL-3.0
 
 [🔒 Privacy](#-private-by-design) · [📤 Your data](#-your-data-is-yours) · [🎬 Scenarios](#-scenarios) · [⚡ Build it](#-build-it) · [🗺️ How it works](#%EF%B8%8F-how-it-works) · [🚧 To do](#-to-do)
 
@@ -49,10 +49,11 @@ flowchart LR
 
 | 🚫 Takt never | 🔍 How you can check |
 |---|---|
-| records which key you pressed | The key code becomes one of 8 categories inside the capture callback; the event type has no field for it. [`NoKeyCodeTests`](Tests/NoKeyCodeTests.swift) guards this. |
+| records which key you pressed | The key code becomes one of 9 categories inside the capture callback; the event type has no field for it. [`NoKeyCodeTests`](Tests/NoKeyCodeTests.swift) guards this. |
 | reads window titles, URLs or app names | Apps are reduced to 5 coarse categories: [`AppCategoryClassifier`](Sources/Shared/AppCategoryClassifier.swift). |
 | goes online | None of the three programs has a network entitlement, so the macOS sandbox blocks connections. Run [`scripts/verify-isolation.sh`](scripts/verify-isolation.sh) `path/to/Takt.app`, or look at **Sensors & Privacy** in the app. |
 | sees your passwords | macOS hides password fields from every listener. Takt records a gap. |
+| keeps a camera image | The camera is off until you switch it on. Frames stay in the memory of [`TaktVision`](Sources/VisionService), which has no file access and passes on numbers only: head and eye angles, blinks. |
 | judges what you log | A starter is a name, an amount and a time. Takt has no list of substances and makes no claims about any of them. |
 
 There is no account, no analytics, no crash reporter and no third-party code. *Check for updates* only opens the Releases page in your browser.
@@ -135,19 +136,43 @@ No developer team? `scripts/build-adhoc.sh` builds, runs the tests and checks th
 | 🎯 rate your focus | 1 to 5, when Takt asks or when you feel like it |
 | 📉 mark a turn | **Feeling it fade** |
 | ⏸️ be left alone | **Pause** for 30 min, 1 h or until tomorrow |
+| 🥁 see what is on | the menu bar icon, see below |
+| 📷 use the camera | the **Camera** tile in the menu, on and off |
 | 🐿️ check that it runs | click the squirrel; a dot means it needs you |
 
 For up to four weeks the curves stay hidden, so that watching them cannot shape what you log. You can reveal them earlier. On Sunday evening you get three sentences about your week.
 
 <br clear="right">
 
+### 🥁 The icon
+
+The Takt mark is a live display. The first four ticks are the sensors, the late fifth one is Takt recording.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/icons-dark.png">
+  <img src="docs/img/icons-light.png" alt="Menu bar icon states: all sensors on, camera measuring, camera off, keyboard only, paused, gap, needs you" width="280">
+</picture>
+
+A click shows what each sensor is doing, with a tile to switch it on or off, and a button next to anything that needs you.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/menu-dark.png">
+  <img src="docs/img/menu-light.png" alt="The menu: recording since 17:51, tiles for keyboard, touchpad, app switches and camera, today's curve and quick logging" width="340">
+</picture>
+
+### 📷 The camera, if you want it
+
+Off by default. Switched on, it takes short samples and measures how often and how long you look away, with head **and** eyes. Calibrate it once with five dots (15 s), and it also works with an external display. It never works out *where* on the screen you look.
+
+In bad light, or with somebody next to you, it reports no measurement instead of a guess. If it cannot read your eyes for a while, Takt tells you once, with the likely cause and a button. It pauses during calls. After about 10 days of check-ins, Takt tells you whether the camera adds anything at all.
+
 ## 🗺️ How it works
 
 ```mermaid
 flowchart TD
-  W["📦 every 15 minutes<br>about 40 timing numbers"] --> B["🥁 your beat<br>1 to 4 h after your starter, last 14 days,<br>per keyboard and kind of app"]
+  W["📦 every 15 minutes<br>about 50 timing numbers"] --> B["🥁 your beat<br>1 to 4 h after your starter, last 14 days,<br>per keyboard and kind of app"]
   W --> S["📏 distance from your beat<br>only in the less steady direction"]
-  B --> S --> DR["🌊 Drift<br>0 = on beat"]
+  B --> S --> FA["⚖️ averaged per family<br>rhythm, pauses, corrections, aim,<br>unrest, switching, looking away"] --> DR["🌊 Drift<br>0 = on beat"]
   DR --> C{"🪞 agrees with your reaction<br>checks and check-ins?"}
   C -- yes --> Y["✅ Takt tracks you"]
   C -- not yet --> U["⏳ unclear, keep logging"]
@@ -158,7 +183,7 @@ flowchart TD
 |---|---|---|---|
 | 📊 | `Takt.app` | show charts, keep the encrypted database | see input, use the camera, go online |
 | 👂 | `TaktAgent.app` | listen to input timing, use the camera if you switch it on | change input, go online |
-| 📷 | `TaktVision.xpc` | turn camera frames into head angles, in memory | touch files, go online |
+| 📷 | `TaktVision.xpc` | turn camera frames into head and eye angles, in memory | touch files, go online |
 
 Faster is not steadier: tempo is kept out of Drift. More in [docs/architecture.md](docs/architecture.md).
 
@@ -170,7 +195,7 @@ Faster is not steadier: tempo is kept out of Drift. More in [docs/architecture.m
 
 ## 🚧 To do
 
-- [ ] 👁️ **Eye tracking is not implemented yet.** The optional camera (Labs, off by default) only knows where your *head* points. Eyes that wander while your head stays still go unnoticed. The plan: [docs/roadmap.md](docs/roadmap.md).
+- [ ] 👁️ Real-world numbers on how well the eye tracking works with glasses
 - [ ] 📥 A signed download, so that you do not need Xcode
 - [ ] 🔐 Move the usual start from the settings into the encrypted database
 - [ ] 📊 Real-world answers to the [open questions](docs/open-questions.md)

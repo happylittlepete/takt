@@ -22,9 +22,17 @@ struct Baseline: Codable, Sendable {
     var weights: [String: Double]
     /// Past weight sets, newest last (nightly adaptation history).
     var weightHistory: [WeightSnapshot]? = nil
+    /// `FeatureCatalog.version` it was built with; nil = before versions existed.
+    var catalogVersion: Int? = nil
+
+    /// Missing, two days old (nightly job missed), or built from features that have
+    /// changed their meaning since.
+    func needsRebuild(now: Date = Date()) -> Bool {
+        stats.isEmpty || catalogVersion != FeatureCatalog.version || now.timeIntervalSince(computedAt) > 2 * 86_400
+    }
 
     private enum CodingKeys: String, CodingKey {
-        case computedAt, stats, indexMedian, indexUpper, weights, weightHistory
+        case computedAt, stats, indexMedian, indexUpper, weights, weightHistory, catalogVersion
         case afterStarterGroups = "postIntakeGroups"   // name in stored baselines
     }
 
@@ -90,18 +98,21 @@ enum BaselineBuilder {
             var groupStats: [String: FeatureStat] = [:]
             for (feature, values) in featureValues where values.count >= minimumWindows {
                 let median = RobustStats.median(values)
-                let mad = RobustStats.mad(values, median: median)
-                guard mad.isFinite, mad > 0 else { continue }
-                groupStats[feature] = FeatureStat(median: median, mad: mad, count: values.count)
+                let spread = RobustStats.spread(values, median: median)
+                guard spread.isFinite, spread > 0 else { continue }
+                groupStats[feature] = FeatureStat(median: median, mad: spread, count: values.count)
             }
             if !groupStats.isEmpty { stats[groupKey] = groupStats }
         }
 
         var baseline = Baseline(
             computedAt: now, stats: stats, afterStarterGroups: afterStarterGroups,
-            indexMedian: .nan, indexUpper: .nan, weights: weights, weightHistory: weightHistory)
+            indexMedian: .nan, indexUpper: .nan, weights: weights, weightHistory: weightHistory,
+            catalogVersion: FeatureCatalog.version)
 
-        let indices = baselineRows.compactMap { DriftIndex.score($0, baseline: baseline) }
+        // The same points the curve shows. Single rows scatter more, which would put the
+        // edge of the on-beat range too high.
+        let indices = DriftIndex.points(rows: baselineRows, baseline: baseline).map(\.value)
         if !indices.isEmpty {
             let sorted = RobustStats.sorted(indices)
             baseline.indexMedian = RobustStats.quantile(sorted: sorted, 0.5)

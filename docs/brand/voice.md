@@ -32,6 +32,8 @@ People log all sorts of things, and some of it is nobody's business. So Takt nev
 | **early press** | Under 100 ms. |
 | **check-in** | Focus, restlessness, mood (1–5). Focus: "1 = not at all, 5 = fully there". |
 | **sensor agent** | TaktAgent. |
+| **corrections** | Deletes, a held delete key, undo. Never "mistakes" or "errors". |
+| **looking away** | Head or eyes off the screen. Never "distracted" or "inattentive". |
 | **Input Monitoring**, **Login Items** | Apple's names. |
 | **tempo** | "Faster is not steadier. Tempo is kept out of Drift." |
 

@@ -35,8 +35,13 @@ private struct CaptureSettings: View {
             } footer: {
                 Text("Opens a small panel from anywhere. The system tells Takt about this one key combination only.")
             }
+            Section {
+                Toggle("Show the squirrel (health check) in the menu bar", isOn: $model.showSquirrel)
+            } footer: {
+                Text("The Takt icon shows what is on: one tick each for keyboard, pointer, app switches and camera, the last one for Takt recording.")
+            }
             Section("Shortcuts") {
-                Text("The Shortcuts app offers “Log starter” and “Log event”. Local, no network.")
+                Text("The Shortcuts app offers “Log Starter”, “Log Event”, “Switch Camera” and “Pause Capture”. Local, no network.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -71,6 +76,11 @@ private struct ReminderSettings: View {
                 if model.quietRunStart != nil {
                     Toggle("Show curves during the quiet run", isOn: $model.revealCurves)
                 }
+            }
+            Section {
+                Toggle("Tell me when Takt cannot measure", isOn: $model.warningsEnabled)
+            } footer: {
+                Text("For example when the camera cannot read your eyes for a while, or the sensor agent has stopped. At most once a day for each cause.")
             }
             Section("Focus question at set times") {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4)) {
