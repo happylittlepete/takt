@@ -54,7 +54,10 @@ final class AgentService: NSObject, SensorAgentXPC, @unchecked Sendable {
     }
 
     func fetchStatus(reply: @escaping @Sendable (Data) -> Void) {
-        Task { @MainActor in reply(XPCCoding.encode(controller.status)) }
+        Task { @MainActor in
+            controller.recheckPermission()
+            reply(XPCCoding.encode(controller.status))
+        }
     }
 
     func fetchPendingBatches(reply: @escaping @Sendable (Data) -> Void) {
@@ -112,7 +115,7 @@ final class AgentService: NSObject, SensorAgentXPC, @unchecked Sendable {
 
     func discardPendingData(reply: @escaping @Sendable () -> Void) {
         Task { @MainActor in
-            controller.outbox.removeAll()
+            controller.discardAll()
             reply()
         }
     }

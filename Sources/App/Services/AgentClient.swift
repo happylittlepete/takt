@@ -62,8 +62,9 @@ final class AgentClient {
         await call(default: false) { proxy, done in proxy.requestInputMonitoringAccess { done($0) } }
     }
 
-    func discardPendingData() async {
-        await call(default: ()) { proxy, done in proxy.discardPendingData { done(()) } }
+    /// False if the agent did not answer: its data is then still there.
+    func discardPendingData() async -> Bool {
+        await call(default: false) { proxy, done in proxy.discardPendingData { done(true) } }
     }
 
     // MARK: Plumbing

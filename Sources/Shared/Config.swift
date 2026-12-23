@@ -10,6 +10,12 @@ enum Config {
     /// Injected at build time: Info.plist key `TaktTeamID = $(DEVELOPMENT_TEAM)`.
     static let teamID: String = (Bundle.main.object(forInfoDictionaryKey: "TaktTeamID") as? String) ?? ""
 
+    /// For example "0.2 (41)".
+    static let version: String = {
+        let info = Bundle.main.infoDictionary
+        return "\(info?["CFBundleShortVersionString"] ?? "?") (\(info?["CFBundleVersion"] ?? "?"))"
+    }()
+
     /// Must match `$(TeamIdentifierPrefix)io.github.happylittlepete.takt` in the entitlements.
     static var appGroupID: String { "\(teamID).io.github.happylittlepete.takt" }
 
@@ -19,7 +25,7 @@ enum Config {
 
     /// Raised whenever app and agent have to match. After an update the old agent keeps
     /// running; the app sees the lower number and restarts it.
-    static let agentProtocolVersion = 4
+    static let agentProtocolVersion = 5
 
     /// Length of one analysis window.
     static let windowLength: TimeInterval = 15 * 60

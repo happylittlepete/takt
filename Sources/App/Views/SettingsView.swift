@@ -36,6 +36,11 @@ private struct CaptureSettings: View {
                 Text("Opens a small panel from anywhere. The system tells Takt about this one key combination only.")
             }
             Section {
+                OpenAtLoginToggle()
+            } footer: {
+                Text("The sensor agent records either way. Takt has to be open to save the windows, ask you and warn you.")
+            }
+            Section {
                 Toggle("Show the squirrel (health check) in the menu bar", isOn: $model.showSquirrel)
             } footer: {
                 Text("The Takt icon shows what is on: one tick each for keyboard, pointer, app switches and camera, the last one for Takt recording.")
@@ -44,8 +49,13 @@ private struct CaptureSettings: View {
                 Text("The Shortcuts app offers “Log Starter”, “Log Event”, “Switch Camera” and “Pause Capture”. Local, no network.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section("About") {
+                LabeledContent("Version", value: Config.version)
+                Button("Check for updates…") { NSWorkspace.shared.open(Config.releasesURL) }
+            }
         }
         .formStyle(.grouped)
+        .task { if !model.isDemo { model.loginItem.refresh() } }
     }
 }
 

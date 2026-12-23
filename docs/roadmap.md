@@ -13,5 +13,3 @@ What stays true whatever is built:
 ## Later
 
 - [ ] A signed and notarized download (`scripts/release.sh` is ready for it).
-- [ ] Usual start and report questions into the encrypted database instead of the app settings.
-- [ ] Import of a JSON export, to move to another Mac.

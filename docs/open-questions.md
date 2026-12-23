@@ -10,6 +10,7 @@ Things that only real use can answer. Builds, unit tests and the isolation check
 - **Device attribution.** Per-event attribution needs `com.apple.security.device.usb` and `.bluetooth` on the agent; without them `IOHIDManagerOpen` fails in the sandbox. Still to check with an external keyboard and a YubiKey plugged in.
 - **Input from programs.** Takt drops input that a program sends. Checked on a Mac: events posted by a program carry its process ID. Still to check with a real keyboard, mouse and trackpad: that theirs is always 0. Mouse tools that rewrite scrolling or buttons, and remote control of the Mac, may send yours that way too, so it would be missing. Which common tools do this, and does Universal Control?
 - **App switches without input.** A swipe between full-screen apps after 10 s without any other input is taken for a switch by a program. How often does that happen?
+- **Permission changes.** The agent checks Input Monitoring again whenever Takt asks for the status. Does macOS tell a running program about a change, or only after a restart?
 - **Agent restart.** After an update, Takt restarts an older agent by itself (`Config.agentProtocolVersion`). After rebuilding without raising that number, restart it by hand: `launchctl kickstart -k gui/$(id -u)/io.github.happylittlepete.takt.agent`.
 
 ## Camera

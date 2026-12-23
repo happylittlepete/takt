@@ -49,13 +49,18 @@ enum InboxParser {
             .map { $0.trimmingCharacters(in: .whitespaces) }
         guard fields.count >= 2, let time = date(fields[0]) else { return nil }
         let word = fields[1].lowercased()
-        let quantity = fields.count > 2 ? Double(fields[2]) : nil
-        let label = fields.count > 3 && !fields[3].isEmpty ? fields[3] : nil
+        // "nan" and "inf" are numbers to Swift, but not amounts.
+        var quantity = fields.count > 2 ? Double(fields[2]).flatMap { $0.isFinite ? $0 : nil } : nil
+        // An iPhone set to German or French writes 6.5 hours as "6,5".
+        if word == "sleep", fields.count == 4, !fields[3].isEmpty, fields[3].allSatisfy(\.isWholeNumber) {
+            quantity = Double("\(fields[2]).\(fields[3])")
+        }
+        let label = word != "sleep" && fields.count > 3 && !fields[3].isEmpty ? fields[3] : nil
         let unit = fields.count > 4 && StarterUnit.all.contains(fields[4]) ? fields[4] : nil
         let id = stableID(line)
 
         if word == "checkin" || word == "focus" {
-            guard let q = quantity, (1...5).contains(Int(q)) else { return nil }
+            guard let q = quantity, (1.0..<6.0).contains(q) else { return nil }
             return .checkIn(time: time, focus: Int(q), id: id)
         }
         guard let kind = kinds[word] else { return nil }
@@ -123,7 +128,7 @@ enum InboxFile {
         return url
     }
 
-    /// New lines since the last read. Each line is returned once, ever.
+    /// Lines that were not imported yet. Report the saved ones with `markImported`.
     static func readNewLines(now: Date = Date()) -> [InboxLine] {
         guard let url = resolve(), url.startAccessingSecurityScopedResource() else { return [] }
         defer { url.stopAccessingSecurityScopedResource() }
@@ -131,9 +136,8 @@ enum InboxFile {
         try? FileManager.default.startDownloadingUbiquitousItem(at: url)
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
 
-        var imported = UserDefaults.standard.stringArray(forKey: importedKey) ?? []
-        let known = Set(imported)
-        let fresh = InboxParser.parse(text).filter { line in
+        let known = Set(UserDefaults.standard.stringArray(forKey: importedKey) ?? [])
+        return InboxParser.parse(text).filter { line in
             guard !known.contains(line.id.uuidString) else { return false }
             let time: Date = switch line {
             case .event(let e): e.time
@@ -141,8 +145,11 @@ enum InboxFile {
             }
             return now.timeIntervalSince(time) < maximumAge && time <= now.addingTimeInterval(3600)
         }
-        imported += fresh.map(\.id.uuidString)
+    }
+
+    /// Each saved line is imported once, ever, even if you delete the entry later.
+    static func markImported(_ lines: [InboxLine]) {
+        let imported = (UserDefaults.standard.stringArray(forKey: importedKey) ?? []) + lines.map(\.id.uuidString)
         UserDefaults.standard.set(Array(imported.suffix(rememberedLimit)), forKey: importedKey)
-        return fresh
     }
 }

@@ -63,13 +63,14 @@ There is no account, no analytics, no crash reporter and no third-party code. *C
 | you want to | where | you get |
 |---|---|---|
 | 📦 take everything | Sensors & Privacy → **Everything as JSON** | every window, gap, entry, check-in and reaction check, plus your beat and your usual start |
+| 🚚 move to another Mac | Sensors & Privacy → **Import a JSON export** | what is missing here is added; importing twice changes nothing |
 | 📈 use a spreadsheet | Sensors & Privacy → **Drift as CSV** | the Drift curve of the last 60 days |
 | 📄 keep or share a summary | **Report** → Save as PDF | two pages, made on your Mac, with room for your own questions |
 | 🧹 keep less | Sensors & Privacy → **Retention** | raw data older than 30, 90, 180 or 365 days is deleted overnight |
-| 🗑️ start over | Sensors & Privacy → **Delete all data** | database, backups, waiting windows and typed-in settings are gone |
+| 🗑️ start over | Sensors & Privacy → **Delete all data** | database, backups, windows at the sensor agent and typed-in settings are gone |
 
 > [!NOTE]
-> Log and measurements are encrypted on disk (AES-GCM, key in your Keychain). Two things are not: an export, once you save it, and the app's settings, which include the names in your usual start and live in Takt's sandbox folder.
+> Log, measurements and everything you type in are encrypted on disk (AES-GCM, key in your Keychain). An export is not, once you save it. The key stays on this Mac: a copied database or a migrated Mac cannot open it, so take a JSON export along.
 
 ## 🎬 Scenarios
 
@@ -103,7 +104,7 @@ An iPhone Shortcut adds a line to a text file you choose, and Takt reads that on
 
 ## 👀 Look around first
 
-Start Takt with `--demo` (Xcode: *Scheme › Run › Arguments*). It opens with a simulated month in a throwaway database, needs no permissions, and leaves your real data alone. You still have to build it once, see below.
+Start Takt with `--demo` (Xcode: *Scheme › Run › Arguments*). It opens with a simulated month in a throwaway database, needs no permissions, and leaves your real data, settings and sensor agent alone. You still have to build it once, see below.
 
 ## ⚡ Build it
 
@@ -203,7 +204,6 @@ Faster is not steadier: tempo is kept out of Drift. More in [docs/architecture.m
 
 - [ ] 👁️ Real-world numbers on how well the eye tracking works with glasses
 - [ ] 📥 A signed download, so that you do not need Xcode
-- [ ] 🔐 Move the usual start from the settings into the encrypted database
 - [ ] 📊 Real-world answers to the [open questions](docs/open-questions.md)
 
 Version 0.1, experimental, built by one person and shared in case it helps another.

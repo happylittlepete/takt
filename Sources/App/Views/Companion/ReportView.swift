@@ -7,15 +7,15 @@ struct ReportView: View {
     @State private var weeks = 2
     @State private var curve = PatternCurve.empty(.hoursSinceStarter)
     @State private var effect = EffectWindowEstimate(onset: nil, end: nil, days: 0)
-    /// Free text printed on page 1. Kept on this Mac only.
-    @AppStorage(AppModel.reportQuestionsKey) private var questions = ""
 
     private var data: ReportData {
-        ReportData.make(model: model, weeks: weeks, curve: curve, effect: effect, questions: questions)
+        ReportData.make(model: model, weeks: weeks, curve: curve, effect: effect,
+                        questions: model.reportQuestions)
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        @Bindable var model = model
+        return VStack(spacing: 0) {
             HStack {
                 Picker("Period", selection: $weeks) {
                     Text("2 weeks").tag(2)
@@ -35,7 +35,7 @@ struct ReportView: View {
             .padding(16)
             VStack(alignment: .leading, spacing: 4) {
                 Text("My questions").font(.headline)
-                TextEditor(text: $questions)
+                TextEditor(text: $model.reportQuestions)
                     .font(.body)
                     .frame(height: 64)
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))

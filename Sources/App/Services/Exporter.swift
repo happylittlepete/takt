@@ -5,28 +5,8 @@ import UniformTypeIdentifiers
 /// (sandbox: user-selected read/write).
 @MainActor
 enum Exporter {
-    struct ExportBundle: Codable {
-        var exportedAt: Date
-        var keyboard: [KeyboardWindow]
-        var pointer: [PointerWindow]
-        var camera: [CameraWindow]
-        var context: [ContextWindow]
-        var gaps: [Gap]
-        var events: [LogEvent]
-        var selfReports: [SelfReport]
-        var reactionTests: [ReactionTestResult]
-        /// Your beat as of the export. Derived, but part of what Takt keeps.
-        var baseline: Baseline?
-        var usualStarters: [StarterPreset]
-        var reportQuestions: String?
-    }
-
-    static func exportJSON(_ bundle: ExportBundle) {
-        let encoder = XPCCoding.encoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(bundle) else { return }
-        save(data, suggestedName: "takt-export.json", type: .json)
+    static func exportJSON(_ json: Data) {
+        save(json, suggestedName: "takt-export-\(Date().formatted(.iso8601.year().month().day())).json", type: .json)
     }
 
     /// Drift is scored against your current beat, so only the analysis window

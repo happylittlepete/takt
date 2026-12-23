@@ -96,6 +96,16 @@ final class WindowAggregator: @unchecked Sendable {
         }
     }
 
+    /// Forget everything recorded since the last window, and gaps that have ended.
+    func discard() {
+        queue.sync {
+            buffer.discardAll()
+            _ = gaps.takeClosed()
+            reset(at: MonotonicClock.nanos())
+            breakContinuity(isBreak: false)
+        }
+    }
+
     func openGap(_ reason: GapReason, at date: Date = Date()) {
         queue.async { [self] in
             drain()

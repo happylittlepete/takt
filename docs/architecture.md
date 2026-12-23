@@ -66,6 +66,14 @@ Out of scope: an attacker with administrator rights on the Mac. No app protects 
 - Finished windows are sealed and wait in the outbox, are handed over in pages of 96, and are deleted only after the app has stored them. A failed write is repeated, an unreadable file is set aside.
 - If macOS disables the tap, the agent turns it back on and records a gap. Gaps never count as inactivity.
 
+## Storage
+
+- One SQLite database in the app group. Every row is sealed, what you typed in the settings (usual start, report questions) included.
+- One Takt at a time: a second copy finds the lock taken, says so and quits. `--demo` has its own database and writes no settings.
+- A backup every night, seven are kept. A new one replaces an old one only when it is complete. If the Mac is never idle at night, Takt runs the nightly jobs itself after 36 hours.
+- A damaged database is replaced by the newest backup that opens. A locked one is not damaged, and stays. A database whose key is on another Mac is set aside. Takt tells you in each case and keeps the old file until you delete all data.
+- "Delete all data" includes the window being recorded. If the agent does not answer, its data is deleted before anything is fetched from it again.
+
 ## From windows to Drift
 
 1. Each feature is compared with your own median and spread, separately per device and kind of app.

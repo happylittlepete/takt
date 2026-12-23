@@ -120,7 +120,7 @@ targets:
       - Sources/App/Services/HealthWarnings.swift
       - Sources/VisionService/FrameStats.swift
       - Sources/App/Analysis
-      - Sources/App/Storage/Database.swift
+      - Sources/App/Storage
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

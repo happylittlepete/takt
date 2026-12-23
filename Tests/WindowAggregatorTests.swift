@@ -52,6 +52,20 @@ struct WindowAggregatorTests {
         #expect(collected.batches.count == 1)
     }
 
+    @Test func discardingForgetsTheRunningWindow() throws {
+        let (aggregator, buffer, collected) = make()
+        aggregator.setActive(true)
+        _ = aggregator.snapshot()
+        type(40, into: buffer)
+        #expect(aggregator.snapshot().live?.keystrokes == 40)
+        type(40, into: buffer)                       // still in the ring buffer
+        aggregator.record(Gap(id: UUID(), start: Date().addingTimeInterval(-60), end: Date(), reason: .paused))
+        aggregator.discard()
+        #expect(aggregator.snapshot().live?.keystrokes == 0)
+        aggregator.flushSync()
+        #expect(collected.batches.isEmpty)
+    }
+
     @Test func idleWindowEmitsNothing() {
         let (aggregator, _, collected) = make()
         aggregator.flushSync()

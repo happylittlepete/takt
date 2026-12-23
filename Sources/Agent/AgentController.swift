@@ -149,6 +149,12 @@ final class AgentController {
         updateCapturing()
     }
 
+    /// Whenever the app asks for the status: Input Monitoring can be switched on or off in
+    /// System Settings at any time, and nothing tells the agent.
+    func recheckPermission() {
+        if CGPreflightListenEventAccess() != permission { refreshPermission() }
+    }
+
     func requestInputMonitoringAccess() -> Bool {
         let granted = CGRequestListenEventAccess()
         refreshPermission()
@@ -173,6 +179,14 @@ final class AgentController {
             aggregator.resetWindow()
         }
         updateCapturing()
+    }
+
+    /// "Delete all data": the window being recorded goes first, so that it cannot end up in
+    /// the outbox afterwards.
+    func discardAll() {
+        camera.cancelSampling()
+        aggregator.discard()
+        outbox.removeAll()
     }
 
     /// Automatic end of a timed pause ("30 min", "1 h", "until tomorrow").

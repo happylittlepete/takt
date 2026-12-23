@@ -16,7 +16,7 @@ struct SensorsPrivacyView: View {
             }
             privacySection
             storageSection
-            InboxSection()
+            InboxSection().disabled(model.isDemo)
             setupSection
         }
         .formStyle(.grouped)
@@ -150,15 +150,23 @@ struct SensorsPrivacyView: View {
             }
             Text("Older raw data is deleted automatically overnight.").font(.caption).foregroundStyle(.secondary)
             HStack {
-                Button("Everything as JSON …") { model.exportJSON() }
+                Button("Everything as JSON …") { Task { await model.exportJSON() } }
                 Button("Drift, last \(Int(AppModel.analysisLookbackDays)) days, as CSV …") { model.exportCSV() }
                 Text("PDF summary: see the Report section").font(.caption).foregroundStyle(.secondary)
+            }
+            .disabled(model.isMovingData)
+            HStack {
+                Button("Import a JSON export …") { Task { await model.importJSON() } }
+                    .disabled(model.isMovingData)
+                if model.isMovingData { ProgressView().controlSize(.small) }
+                Text(model.importMessage ?? "Adds what is missing here, for example from your other Mac.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Button("Delete all data …", role: .destructive) { confirmDelete = true }
                 .confirmationDialog("Delete all data?", isPresented: $confirmDelete) {
                     Button("Delete everything", role: .destructive) { Task { await model.deleteAllData() } }
                 } message: {
-                    Text("Deletes the database, backups and any windows the sensor agent has not handed over yet. This cannot be undone.")
+                    Text("Deletes the database, backups and whatever the sensor agent holds, including the window being recorded. This cannot be undone.")
                 }
             if let error = model.errorMessage {
                 Text(error).foregroundStyle(.red)
@@ -170,7 +178,8 @@ struct SensorsPrivacyView: View {
 
     private var setupSection: some View {
         Section("Setup") {
-            LabeledContent("Login Item", value: model.loginItem.isEnabled ? "on" : "off")
+            OpenAtLoginToggle()
+            LabeledContent("Sensor agent as Login Item", value: model.loginItem.isEnabled ? "on" : "off")
             HStack {
                 if model.loginItem.isEnabled {
                     Button("Unregister sensor agent") { Task { await model.loginItem.unregister() } }
@@ -186,6 +195,22 @@ struct SensorsPrivacyView: View {
             }
             Text("Only “TaktAgent” needs Input Monitoring and Camera. The companion app must not appear there.")
                 .font(.caption).foregroundStyle(.secondary)
+        }
+        // The demo has no agent of its own; these buttons would change the real one.
+        .disabled(model.isDemo)
+    }
+}
+
+/// Also in the settings window.
+struct OpenAtLoginToggle: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Toggle("Open Takt at login", isOn: Binding(
+            get: { model.loginItem.opensAtLogin }, set: { model.loginItem.setOpensAtLogin($0) }))
+        .disabled(model.isDemo)
+        if let error = model.loginItem.lastError {
+            Text(error).font(.caption).foregroundStyle(.drift)
         }
     }
 }

@@ -95,8 +95,30 @@ extension Notification.Name {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        guard isOnlyInstance else {
+            let alert = NSAlert()
+            alert.messageText = "Takt is already running"
+            alert.informativeText = "Look for it in the menu bar. After an update, quit it there first, then open the new version."
+            NSApp.activate()
+            alert.runModal()
+            NSApp.terminate(nil)
+            return
+        }
         UNUserNotificationCenter.current().delegate = self
         AppModel.shared.start()
+    }
+
+    /// The demo has its own database and may run next to the real app.
+    private var isOnlyInstance: Bool {
+        guard !AppModel.shared.isDemo, let directory = try? Database.defaultDirectory() else { return true }
+        return InstanceLock.acquire(in: directory)
+    }
+
+    /// A click on the app icon while Takt runs. The menu bar icon can be out of sight (the
+    /// notch, a menu bar manager), so this has to lead somewhere too.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        NotificationCenter.default.post(name: .taktOpen, object: AppModel.shared.onboardingDone ? "today" : "welcome")
+        return false
     }
 
     /// takt://today, takt://patterns, … takt://add, takt://reaction-check

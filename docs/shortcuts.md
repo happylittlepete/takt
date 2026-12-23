@@ -32,6 +32,7 @@ time,kind[,amount][,label][,unit]
 - Several starters are several lines with the same time.
 - Time is ISO 8601 with a time zone offset.
 - Lines starting with `#` are ignored. So are lines older than 14 days.
+- A decimal comma works for sleep: `6,5` is 6.5 hours.
 - Each line is imported once. Re-reading the file never creates duplicates.
 
 ## 3. Shortcut: "Day started"

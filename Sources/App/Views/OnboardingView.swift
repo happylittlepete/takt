@@ -7,6 +7,7 @@ struct OnboardingView: View {
     @Environment(\.dismissWindow) private var dismissWindow
     @State private var step = 0
     @State private var finished = false
+    @State private var openAtLogin = true
 
     private let titles = ["What Takt reads", "The sensor agent", "Input Monitoring", "Your starter and reminders"]
 
@@ -21,7 +22,7 @@ struct OnboardingView: View {
                     case 0: ReadsStep()
                     case 1: AgentStep()
                     case 2: PermissionStep()
-                    default: StarterStep()
+                    default: StarterStep(openAtLogin: $openAtLogin)
                     }
                 }
             }
@@ -31,6 +32,8 @@ struct OnboardingView: View {
         .padding(28)
         .frame(width: 560)
         .task {
+            // Run a second time, the welcome window shows what you chose before.
+            if model.onboardingDone { openAtLogin = model.loginItem.opensAtLogin }
             // Keep the permission state fresh while the window is open.
             while !Task.isCancelled {
                 await model.refreshStatus()
@@ -72,7 +75,7 @@ struct OnboardingView: View {
                     .keyboardShortcut(.defaultAction)
             } else {
                 Button("Start the quiet run") {
-                    model.finishOnboarding()
+                    model.finishOnboarding(openAtLogin: openAtLogin)
                     finished = true
                 }
                 .keyboardShortcut(.defaultAction)
@@ -165,6 +168,7 @@ private struct PermissionStep: View {
 
 private struct StarterStep: View {
     @Environment(AppModel.self) private var model
+    @Binding var openAtLogin: Bool
 
     var body: some View {
         @Bindable var model = model
@@ -176,6 +180,7 @@ private struct StarterStep: View {
                 Toggle("Morning reminder to log the starter", isOn: $model.morningEnabled)
                 Toggle("Offer a 1-minute reaction check after a starter", isOn: $model.offerReactionChecks)
                 Toggle("Weekly review on Sunday evening", isOn: $model.weeklyReviewEnabled)
+                Toggle("Open Takt at login", isOn: $openAtLogin)
             }
             .formStyle(.grouped)
             Text("macOS will ask once whether Takt may show notifications.")

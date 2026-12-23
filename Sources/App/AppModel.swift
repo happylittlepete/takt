@@ -54,6 +54,10 @@ final class AppModel {
     private(set) var agentReachable = false
     private(set) var lastSync: Date?
     private(set) var errorMessage: String?
+    /// Result of the last import, for display.
+    private(set) var importMessage: String?
+    /// Export or import running.
+    private(set) var isMovingData = false
     /// Windows still at the agent right after a sync (0 = all saved).
     private(set) var unsavedWindows = 0
     /// nil until asked once; asking never shows a prompt.
@@ -81,11 +85,16 @@ final class AppModel {
     var noonHour: Int { didSet { save(noonHour, "noonHour") } }
     /// What usually starts the day, logged together with one click.
     var usualStarters: [StarterPreset] {
-        didSet {
-            guard !isDemo else { return }
-            save((try? JSONEncoder().encode(usualStarters)) ?? Data(), "usualStarters")
-        }
+        get { privateSettings.usualStarters }
+        set { privateSettings.usualStarters = newValue; savePrivateSettings() }
     }
+    /// Printed on page 1 of the report.
+    var reportQuestions: String {
+        get { privateSettings.reportQuestions }
+        set { privateSettings.reportQuestions = newValue; savePrivateSettings() }
+    }
+    /// Kept in the encrypted database, unlike the settings below.
+    private var privateSettings = PrivateSettings()
     /// 0 = keep everything.
     var retentionDays: Int { didSet { save(retentionDays, "retentionDays") } }
     var hotKeyEnabled: Bool { didSet { save(hotKeyEnabled, "hotKeyEnabled"); HotKey.shared.setEnabled(hotKeyEnabled) } }
@@ -93,7 +102,7 @@ final class AppModel {
     var onboardingDone: Bool { didSet { save(onboardingDone, "onboardingDone") } }
     /// Start of the quiet run: curves stay hidden for `quietRunDays` (or until the
     /// tracking check has a verdict), so watching the curve cannot shape the data.
-    var quietRunStart: Date? { didSet { UserDefaults.standard.set(quietRunStart, forKey: "quietRunStart") } }
+    var quietRunStart: Date? { didSet { save(quietRunStart, "quietRunStart") } }
     /// The user chose to see curves during the quiet run.
     var revealCurves: Bool { didSet { save(revealCurves, "revealCurves") } }
     var weeklyReviewEnabled: Bool { didSet { save(weeklyReviewEnabled, "weeklyReviewEnabled") } }
@@ -113,6 +122,10 @@ final class AppModel {
     /// With nothing new, results are recomputed at most this often (the lookback moves on).
     static let analysisMaxAge: TimeInterval = 3600
 
+    /// The system runs the nightly jobs when it suits; a Mac that is off or on battery every
+    /// night may never get to them. After this long, Takt runs them itself.
+    static let nightlyOverdue: TimeInterval = 36 * 3600
+
     private var syncTimer: Timer?
     private var checkTimer: Timer?
     private var nightly: NSBackgroundActivityScheduler?
@@ -125,7 +138,6 @@ final class AppModel {
         morningMinute = d.object(forKey: "morningMinute") as? Int ?? 0
         noonCheckEnabled = d.object(forKey: "noonCheckEnabled") as? Bool ?? true
         noonHour = d.object(forKey: "noonHour") as? Int ?? 12
-        usualStarters = Self.storedStarters(d)
         retentionDays = d.object(forKey: "retentionDays") as? Int ?? 0
         hotKeyEnabled = d.object(forKey: "hotKeyEnabled") as? Bool ?? true
         onboardingDone = d.bool(forKey: "onboardingDone")
@@ -139,16 +151,15 @@ final class AppModel {
         showSquirrel = d.object(forKey: "showSquirrel") as? Bool ?? true
     }
 
-    private static func storedStarters(_ d: UserDefaults) -> [StarterPreset] {
-        if let data = d.data(forKey: "usualStarters") {
-            return (try? JSONDecoder().decode([StarterPreset].self, from: data)) ?? []
-        }
-        // Early versions remembered a single entry.
-        guard let name = d.string(forKey: "lastPreparation"), !name.isEmpty else { return [] }
-        return [StarterPreset(name: name, amount: d.object(forKey: "lastDoseMg") as? Double ?? 0)]
+    /// The demo shares the settings file with the real app, so it must not write to it.
+    private func save(_ value: Any?, _ key: String) {
+        guard !isDemo else { return }
+        UserDefaults.standard.set(value, forKey: key)
     }
 
-    private func save(_ value: Any, _ key: String) { UserDefaults.standard.set(value, forKey: key) }
+    private func savePrivateSettings() {
+        saving { try privateSettings.save(to: $0) }
+    }
 
     // MARK: Lifecycle
 
@@ -197,8 +208,9 @@ final class AppModel {
     }
 
     /// Last step of the welcome window.
-    func finishOnboarding() {
+    func finishOnboarding(openAtLogin: Bool) {
         onboardingDone = true
+        if openAtLogin != loginItem.opensAtLogin { loginItem.setOpensAtLogin(openAtLogin) }
         if quietRunStart == nil { quietRunStart = Date() }
         configureReminders()
         Task { await sync() }
@@ -225,12 +237,26 @@ final class AppModel {
     private func openDatabase() {
         do {
             let sealer = Sealer(key: try KeyVault.symmetricKey(account: "app-database"))
-            database = try Database(directory: try Database.defaultDirectory(), sealer: sealer)
-            if let stored = try database?.fetch(Baseline.self, from: .baseline, since: .distantPast).last {
+            let opened = try Database(directory: try Database.defaultDirectory(), sealer: sealer)
+            database = opened
+            if let recovery = opened.recovery { errorMessage = Self.message(for: recovery) }
+            privateSettings = try PrivateSettings.load(from: opened, movingFrom: .standard)
+            if let stored = try opened.fetch(Baseline.self, from: .baseline, since: .distantPast).last {
                 baseline = stored
             }
         } catch {
             errorMessage = "Could not open the database: \(error.localizedDescription)"
+        }
+    }
+
+    private static func message(for recovery: Database.Recovery) -> String {
+        switch recovery {
+        case .restoredBackup(let day):
+            "The database was damaged. Takt restored the backup of \(day); what came later is missing. The damaged file is kept."
+        case .startedEmpty:
+            "The database was damaged and no backup could be used, so Takt started an empty one. The damaged file is kept."
+        case .keyMissing:
+            "The database was encrypted on another Mac, and its key does not move along. Takt started an empty one and kept the old file. To move your data, export it as JSON on the other Mac and import it here."
         }
     }
 
@@ -270,11 +296,14 @@ final class AppModel {
     // MARK: Agent sync and control
 
     private var syncTask: Task<Void, Never>?
+    /// Set while everything is being deleted: a sync in between would store windows again.
+    private var isDeleting = false
 
     /// Pull finished windows from the agent, store them, then acknowledge. Calls that
     /// arrive while one is running (timer, menu, window) wait for that one.
     func sync() async {
         if let running = syncTask { return await running.value }
+        guard !isDeleting else { return }
         let task = Task { await performSync() }
         syncTask = task
         await task.value
@@ -292,7 +321,7 @@ final class AppModel {
         }
         apply(status)
         await restartOutdatedAgent()
-        guard let database else { return refreshResults(changed: false) }
+        guard let database, await finishDiscarding() else { return refreshResults(changed: false) }
 
         var changed = false
         // Page by page. Stops when a page is empty or saving fails, so it cannot run on.
@@ -317,6 +346,20 @@ final class AppModel {
         await refreshStatus()
         unsavedWindows = self.status?.pendingBatches ?? 0
         refreshResults(changed: changed)
+    }
+
+    /// "Delete all data" while the agent did not answer: its windows go before anything is
+    /// fetched. False = still not done, so fetch nothing.
+    private func finishDiscarding() async -> Bool {
+        guard agentDiscardDue else { return true }
+        guard await agent.discardPendingData() else { return false }
+        agentDiscardDue = false
+        return true
+    }
+
+    private var agentDiscardDue: Bool {
+        get { UserDefaults.standard.bool(forKey: "agentDiscardDue") }
+        set { save(newValue, "agentDiscardDue") }
     }
 
     /// Opening the menu must not decrypt two months of windows again for nothing.
@@ -546,20 +589,24 @@ final class AppModel {
         entriesChanged()
     }
 
-    private func store(_ event: LogEvent) {
+    @discardableResult
+    private func store(_ event: LogEvent) -> Bool {
         saving { try $0.upsert(event, id: event.id, time: event.time, into: .event) }
     }
 
     /// An entry that did not make it into the database must not look saved.
-    private func saving(_ work: (Database) throws -> Void) {
+    @discardableResult
+    private func saving(_ work: (Database) throws -> Void) -> Bool {
         guard let database else {
             errorMessage = "Not saved: the database is not open."
-            return
+            return false
         }
         do {
             try work(database)
+            return true
         } catch {
-            errorMessage = "Could not save the entry: \(error.localizedDescription)"
+            errorMessage = "Could not save this: \(error.localizedDescription)"
+            return false
         }
     }
 
@@ -752,13 +799,20 @@ final class AppModel {
 
     /// Nightly: retention, adapt weights, rebuild baseline, back up the database.
     func runNightlyJobs() async {
-        guard let database else { return }
+        guard let database, !nightlyRunning, !isDeleting else { return }
+        nightlyRunning = true
+        defer { nightlyRunning = false }
         let previous = baseline
         let generation = analysisGeneration
         let cutoff = retentionDays > 0 ? Date().addingTimeInterval(-Double(retentionDays) * 86_400) : nil
 
-        let rebuilt = await Task.detached(priority: .utility) {
-            if let cutoff { try? database.deleteOlder(than: cutoff) }
+        let (rebuilt, retentionError) = await Task.detached(priority: .utility) {
+            var failure: String?
+            do {
+                if let cutoff { try database.deleteOlder(than: cutoff) }
+            } catch {
+                failure = "Old data could not be deleted: \(error.localizedDescription)"
+            }
             let input = AnalysisInput(database: database)
             let rows = input.rows
             let routineStart = RoutineBuilder.currentStart(starters: input.starters)
@@ -766,21 +820,35 @@ final class AppModel {
                                               routineStart: routineStart)
             let result = WeightAdapter.adapt(rows: rows, baseline: draft,
                                              reactionTests: input.reactionTests, selfReports: input.selfReports)
-            return BaselineBuilder.build(rows: rows, starters: input.starters, weights: result.weights,
-                                         weightHistory: WeightAdapter.appendHistory(previous.weightHistory, result.snapshot),
-                                         routineStart: routineStart)
+            return (BaselineBuilder.build(rows: rows, starters: input.starters, weights: result.weights,
+                                          weightHistory: WeightAdapter.appendHistory(previous.weightHistory, result.snapshot),
+                                          routineStart: routineStart), failure)
         }.value
 
         // Everything was deleted meanwhile: do not bring a baseline back.
         guard generation == analysisGeneration else { return }
         analysisGeneration += 1
         baseline = rebuilt
-        await Task.detached(priority: .utility) {
-            try? database.insert(rebuilt, id: Baseline.storageID, time: rebuilt.computedAt, into: .baseline, replace: true)
-            try? database.backup()
+        let backupError = await Task.detached(priority: .utility) { () -> String? in
+            do {
+                try database.upsert(rebuilt, id: Baseline.storageID, time: rebuilt.computedAt, into: .baseline)
+                try database.backup()
+                return nil
+            } catch {
+                return "The nightly backup failed: \(error.localizedDescription)"
+            }
         }.value
+        if let problem = retentionError ?? backupError { errorMessage = problem }
+        lastNightlyRun = Date()
         reloadEntries()
         recomputeAnalysis()
+    }
+
+    private var nightlyRunning = false
+
+    private var lastNightlyRun: Date? {
+        get { UserDefaults.standard.object(forKey: "lastNightlyRun") as? Date }
+        set { save(newValue, "lastNightlyRun") }
     }
 
     private func scheduleNightlyJobs() {
@@ -812,7 +880,8 @@ final class AppModel {
         notificationsAllowed = await Reminders.allowed()
         await warnIfNeeded()
         await weeklyReviewIfDue()
-        guard noonCheckEnabled else { return }
+        if Date().timeIntervalSince(lastNightlyRun ?? .distantPast) > Self.nightlyOverdue { await runNightlyJobs() }
+        guard noonCheckEnabled, onboardingDone else { return }
         let now = Date()
         guard Calendar.current.component(.hour, from: now) >= noonHour,
               noonAskedDay != startOfToday else { return }
@@ -848,6 +917,7 @@ final class AppModel {
     private(set) var inboxLastImport: (date: Date, count: Int)?
 
     func chooseInboxFile() {
+        guard !isDemo else { return }
         let panel = NSOpenPanel()
         panel.title = "Choose the inbox file"
         panel.message = "Takt reads this one file, read-only. Lines your Shortcuts append become entries."
@@ -865,6 +935,7 @@ final class AppModel {
     }
 
     func forgetInboxFile() {
+        guard !isDemo else { return }
         InboxFile.forget()
         inboxFileName = nil
         inboxLastImport = nil
@@ -875,20 +946,27 @@ final class AppModel {
         guard !isDemo, InboxFile.isSet, database != nil else { return }
         let lines = InboxFile.readNewLines()
         guard !lines.isEmpty else { return }
+        var saved: [InboxLine] = []
         for line in lines {
             switch line {
             case .event(let event):
-                store(event)
+                guard store(event) else { continue }
+                saved.append(line)
                 if event.kind == .starter || event.kind == .noStarter,
                    Calendar.current.isDateInToday(event.time) {
                     Reminders.clearStarterQuestions()
                 }
             case .checkIn(let time, let focus, let id):
                 let report = SelfReport(id: id, time: time, focus: focus, note: "inbox")
-                saving { try $0.upsert(report, id: report.id, time: report.time, into: .selfReport) }
+                if saving({ try $0.upsert(report, id: report.id, time: report.time, into: .selfReport) }) {
+                    saved.append(line)
+                }
             }
         }
-        inboxLastImport = (Date(), lines.count)
+        // The others are tried again with the next sync.
+        InboxFile.markImported(saved)
+        guard !saved.isEmpty else { return }
+        inboxLastImport = (Date(), saved.count)
         entriesChanged()
     }
 
@@ -915,44 +993,86 @@ final class AppModel {
 
     // MARK: Data management
 
-    func exportJSON() {
-        guard let database else { return }
-        let all = Date.distantPast
-        Exporter.exportJSON(.init(
-            exportedAt: Date(),
-            keyboard: (try? database.fetch(KeyboardWindow.self, from: .windowKeyboard, since: all)) ?? [],
-            pointer: (try? database.fetch(PointerWindow.self, from: .windowPointer, since: all)) ?? [],
-            camera: (try? database.fetch(CameraWindow.self, from: .windowCamera, since: all)) ?? [],
-            context: (try? database.fetch(ContextWindow.self, from: .windowContext, since: all)) ?? [],
-            gaps: (try? database.fetch(Gap.self, from: .gap, since: all)) ?? [],
-            events: (try? database.fetch(LogEvent.self, from: .event, since: all)) ?? [],
-            selfReports: (try? database.fetch(SelfReport.self, from: .selfReport, since: all)) ?? [],
-            reactionTests: (try? database.fetch(ReactionTestResult.self, from: .reactionTest, since: all)) ?? [],
-            baseline: baseline.stats.isEmpty ? nil : baseline,
-            usualStarters: usualStarters,
-            reportQuestions: UserDefaults.standard.string(forKey: Self.reportQuestionsKey)))
+    /// Reads and encodes in the background: a year of windows takes a while.
+    func exportJSON() async {
+        guard let database, !isMovingData, !isDeleting else { return }
+        isMovingData = true
+        defer { isMovingData = false }
+        let baseline = baseline, settings = privateSettings
+        do {
+            let json = try await Task.detached(priority: .userInitiated) {
+                try ExportBundle(database: database, baseline: baseline, settings: settings).json()
+            }.value
+            Exporter.exportJSON(json)
+        } catch {
+            errorMessage = "Nothing was exported: \(error.localizedDescription)"
+        }
+    }
+
+    /// Adds an export to what is here, for example after moving to another Mac. Rows that
+    /// are already there stay as they are, so importing twice changes nothing.
+    func importJSON() async {
+        guard let database, !isMovingData else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Choose a Takt export"
+        panel.message = "A file from “Everything as JSON”. Takt adds what is missing here and changes nothing else."
+        panel.allowedContentTypes = [.json]
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        NSApp.activate()
+        guard panel.runModal() == .OK, let url = panel.url, !isDeleting else { return }
+        isMovingData = true
+        importMessage = nil
+        defer { isMovingData = false }
+        do {
+            let (bundle, added) = try await Task.detached(priority: .userInitiated) {
+                let bundle = try ExportBundle(json: Data(contentsOf: url))
+                return (bundle, try database.add(bundle))
+            }.value
+            if usualStarters.isEmpty { usualStarters = bundle.usualStarters }
+            if reportQuestions.isEmpty { reportQuestions = bundle.reportQuestions ?? "" }
+            if baseline.stats.isEmpty, let imported = bundle.baseline {
+                baseline = imported
+                saving { try $0.upsert(imported, id: Baseline.storageID, time: imported.computedAt, into: .baseline) }
+            }
+            importMessage = added == 0 ? "Nothing new in this file." : "\(added) windows and entries added."
+            entriesChanged()
+        } catch is DecodingError {
+            errorMessage = "Nothing was imported: this file is not a Takt export."
+        } catch {
+            errorMessage = "Nothing was imported: \(error.localizedDescription)"
+        }
     }
 
     func exportCSV() {
         Exporter.exportCSV(points: analysis.points)
     }
 
-    static let reportQuestionsKey = "reportQuestions"
-
-    /// Deletes everything: app database, backups, the agent's pending outbox, and
-    /// what you typed outside the log (usual starters, report questions).
+    /// Deletes everything: app database, backups, what the agent has not handed over yet,
+    /// and what you typed outside the log (usual starters, report questions).
     func deleteAllData() async {
-        await agent.discardPendingData()
+        guard !isDeleting else { return }
+        isDeleting = true
+        defer { isDeleting = false }
+        // Whatever is already running would write after the deletion: a sync its windows, an
+        // import its rows, the nightly job a backup.
+        if let running = syncTask { await running.value }
+        while nightlyRunning || isMovingData { try? await Task.sleep(for: .milliseconds(100)) }
+        importMessage = nil
+        // The demo has no agent. The one that answers belongs to the real app.
+        if !isDemo, await !agent.discardPendingData() {
+            agentDiscardDue = true
+            errorMessage = "The sensor agent does not answer. What it still holds is deleted as soon as it does."
+        }
         analysisGeneration += 1
         do {
-            try database?.deleteAll()
+            guard let database else { throw DatabaseError.open("not open") }
+            try database.deleteAll()
         } catch {
             errorMessage = "Deleting failed, some data may still be there: \(error.localizedDescription)"
         }
-        usualStarters = []
-        for key in [Self.reportQuestionsKey, "lastPreparation", "lastDoseMg"] {
-            UserDefaults.standard.removeObject(forKey: key)
-        }
+        privateSettings = PrivateSettings()
+        if !isDemo { PrivateSettings.removeFormer(from: .standard) }
         baseline = .empty
         analysis = .empty
         events = []
